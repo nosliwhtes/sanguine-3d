@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+priv fn glb_import_fixture(a:u64)->Option<std.bytes.Bytes> {
+    studio_glb_request(StudioGlbRequest{name:"Round_Trip",segments:17,profile:[StudioProfile{radius:0.0,height:0.0},StudioProfile{radius:1.0,height:0.0},StudioProfile{radius:0.5,height:1.0},StudioProfile{radius:0.0,height:2.0}],material:StudioPbr{r:17,g:128,b:255,a:a,metallic:0.4,roughness:0.7}})
+}
+test "studio canonical GLB imports geometry and material with alpha roundtrip" {
+    for a in [0u64,1u64,127u64,254u64,255u64] {
+        match glb_import_fixture(a) {
+            .Some(b)=>{
+                match studio_import_glb(b)? {
+                    .Some(x)=>{
+                        assert x.name=="Round_Trip"&&x.mesh.valid()
+                        assert x.mesh.verts.len()==72 && x.mesh.indices.len()==204
+                        assert x.material.r==17&&x.material.g==128&&x.material.b==255&&x.material.a==a
+                        assert x.material.metallic==0.4&&x.material.roughness==0.7
+                        match x.mesh.glb(x.name,x.material){.Some(g)=>{assert g.len()==b.len();for i in 0..b.len(){assert g.byte(i)==b.byte(i)}},.None=>{assert false}}
+                    },.None=>{assert false}
+                }
+            },.None=>{assert false}
+        }
+    }
+}
+test "studio GLB rejects malformed binary header, length, and invalid indices" {
+    match glb_import_fixture(255u64) {
+        .Some(b)=>{
+            let last=b.len()-1
+            let old=b.byte(0);b.set(0,0u8);assert studio_import_glb(b)? is .None;b.set(0,old)
+            let len=b.byte(8);b.set(8,0u8);assert studio_import_glb(b)? is .None;b.set(8,len)
+            b.set(last,255u8);assert studio_import_glb(b)? is .None
+        },.None=>{assert false}
+    }
+}
+test "studio GLB rejects noncanonical semantics and layout" {
+    match glb_import_fixture(255u64) {
+        .Some(b)=>{
+            // Changing the actual generator must not silently adopt a foreign manifest.
+            let changed=false
+            for i in 20..100 {
+                if !changed&&b.byte(i)==83u8 {b.set(i,88u8);changed=true}
+            }
+            assert changed
+            assert studio_import_glb(b)? is .None
+        },.None=>{assert false}
+    }
+}

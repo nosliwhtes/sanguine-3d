@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+// Import the canonical Sanguine single-mesh GLB format. No URI resolution,
+// extensions, decompression, textures, transforms, or unknown metadata.
+pub struct StudioImportedGlb {pub name:str,pub mesh:StudioMesh,pub material:StudioPbr}
+priv fn import_u32(b:std.bytes.Bytes,i:u64)->u64 {
+    b.byte(i).to_u64()+256*b.byte(i+1).to_u64()+65536*b.byte(i+2).to_u64()+16777216*b.byte(i+3).to_u64()
+}
+priv fn import_float(b:std.bytes.Bytes,i:u64)->f32 {std.f32.from_bits(import_u32(b,i).to_u32())}
+priv fn import_v3(b:std.bytes.Bytes,i:u64)->bloodshot.V3 {
+    bloodshot.v3(import_float(b,i),import_float(b,i+4),import_float(b,i+8))
+}
+priv fn import_byte(x:f64)->u64 {(x*255.0+0.5).to_u64()}
+priv fn import_unit(x:f64)->bool {std.f64.is_finite(x)&&x>=0.0&&x<=1.0}
+pub fn studio_import_glb(b:std.bytes.Bytes)->Option<StudioImportedGlb> fails {std.json.Bad} {
+    if b.len()<28||b.len()>16777216||import_u32(b,0)!=0x46546c67||import_u32(b,4)!=2||import_u32(b,8)!=b.len(){return .None}
+    let j=import_u32(b,12)
+    if j==0||j>65536||j%4!=0||j>b.len()-28||import_u32(b,16)!=0x4e4f534a{return .None}
+    let base=28+j; let size=import_u32(b,20+j)
+    if size%4!=0||size!=b.len()-base||import_u32(b,24+j)!=0x004e4942{return .None}
+    let raw=b.view_of()
+    let root=std.json.Cursor.new(raw[20..20+j])
+    let name=root.field("nodes")?.index(0)?.field("name")?.as_str()?
+    if name.is_empty()||name.len()>64{return .None}
+    let accessors=root.field("accessors")?
+    let n=accessors.index(0)?.field("count")?.as_u64()?
+    let cnt=accessors.index(3)?.field("count")?.as_u64()?
+    if n==0||n>65792||cnt==0||cnt>391680||cnt%3!=0||size!=n*32+cnt*4{return .None}
+    let mat=root.field("materials")?.index(0)?.field("pbrMetallicRoughness")?
+    let c=mat.field("baseColorFactor")?
+    let r=c.index(0)?.as_f64()?;let g=c.index(1)?.as_f64()?;let blue=c.index(2)?.as_f64()?;let a=c.index(3)?.as_f64()?
+    let metal=mat.field("metallicFactor")?.as_f64()?;let rough=mat.field("roughnessFactor")?.as_f64()?
+    if !import_unit(r)||!import_unit(g)||!import_unit(blue)||!import_unit(a)||!import_unit(metal)||!import_unit(rough){return .None}
+    let m=StudioPbr{r:import_byte(bloodshot.color.Transfer.Srgb.encode(r)),g:import_byte(bloodshot.color.Transfer.Srgb.encode(g)),b:import_byte(bloodshot.color.Transfer.Srgb.encode(blue)),a:import_byte(a),metallic:metal.to_f32(),roughness:rough.to_f32()}
+    let verts:Vec<StudioVertex>=[]
+    let indices:Vec<u64>=[]
+    for i in 0..n {
+        let u=import_float(b,base+n*24+i*8)
+        let v=import_float(b,base+n*24+i*8+4)
+        if !std.f32.is_finite(v)||v<0.0||v>1.0{return .None}
+        verts.push(StudioVertex{pos:import_v3(b,base+i*12),normal:import_v3(b,base+n*12+i*12),u:u,v:1.0f32-v})
+    }
+    for i in 0..cnt {indices.push(import_u32(b,base+n*32+i*4))}
+    let mesh=StudioMesh{verts:move verts,indices:move indices}
+    // Regenerate the canonical manifest from validated geometry and material.
+    // Exact manifest equality rules out all alternate layouts, ambiguous keys,
+    // false bounds, unsupported scene semantics and external references.
+    match mesh.glb(name,m){
+        .Some(expected)=>{
+            if import_u32(expected,12)!=j{return .None}
+            for i in 20..20+j {if expected.byte(i)!=b.byte(i){return .None}}
+        },.None=>{return .None}
+    }
+    .Some(StudioImportedGlb{name:name,mesh:move mesh,material:m})
+}

@@ -218,6 +218,19 @@ pub fn banner() -> str {
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     provide { std.sys.Host } {
         let args=std.os.args()
+        if args.len()==1 && (args[0]=="--studio-import-glb-obj"||args[0]=="--studio-roundtrip-glb") {
+            let raw=std.sys.Stdio.read_all_bytes(16777217)?
+            match studio_import_glb(raw)? {
+                .Some(imported)=>{
+                    if args[0]=="--studio-roundtrip-glb" {
+                        match imported.mesh.glb(imported.name,imported.material){.Some(out)=>{std.sys.Stdio.write_out(out.view_of())?},.None=>{return 2u8}}
+                    }else{
+                        match imported.mesh.obj(imported.name){.Some(obj)=>{std.sys.Stdio.write_out(obj)?},.None=>{return 2u8}}
+                    }
+                },.None=>{std.sys.Stdio.write_err_bytes("Invalid or unsupported canonical Sanguine GLB\n")?;return 2u8}
+            }
+            return 0u8
+        }
         if args.len()==1 && args[0]=="--studio-lathe-glb" {
             let raw=std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
             let req=std.json.decode<StudioGlbRequest>(raw)?
@@ -230,7 +243,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
             match studio_lathe_request(req) { .Some(obj)=>{std.sys.Stdio.write_out(obj)?},.None=>{std.sys.Stdio.write_err_bytes("Invalid bounded studio profile or OBJ name\n")?; return 2u8} }
             return 0u8
         }
-        if args.len()!=0 { std.sys.Stdio.write_err_bytes("Usage: sanguine3d [--studio-lathe-obj | --studio-lathe-glb] < request.json\n")?; return 2u8 }
+        if args.len()!=0 { std.sys.Stdio.write_err_bytes("Usage: sanguine3d [--studio-lathe-obj | --studio-lathe-glb | --studio-import-glb-obj | --studio-roundtrip-glb] < input\n")?; return 2u8 }
         std.sys.Stdio.write_out(banner())?; std.sys.Stdio.write_out(lane_demo_banner())?; std.sys.Stdio.write_out(studio_demo_banner())?; std.sys.Stdio.write_out(studio_geometry_banner())?; std.sys.Stdio.write_out(studio_qa_banner())?; return 0u8
     }
 }

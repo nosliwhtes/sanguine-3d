@@ -40,3 +40,33 @@ printf '%s\n' '{"name":"Sanguine_Lathe","segments":32,"profile":[{"radius":0.0,"
 ```
 
 This adds static geometry interchange in Sanguine; a general GLB/glTF reader, multi-mesh scene export, embedded textures, extensions, full PBR rendering and third-party importer parity remain open.
+
+## Third slice: native canonical GLB import and lossless round-trip
+
+Two stdin/stdout commands read only the exact self-contained single-mesh
+manifest produced by Sanguine's current exporter:
+
+```sh
+./sanguine3d --studio-import-glb-obj < lathe.glb > lathe-imported.obj
+./sanguine3d --studio-roundtrip-glb < lathe.glb > lathe-replayed.glb
+cmp lathe.glb lathe-replayed.glb
+```
+
+Validate the 16 MiB file and 64 KiB manifest limits, header/chunk lengths,
+counts, binary geometry bounds, finite unit normals, UVs, indices and
+quantized PBR channels. Regenerate and compare the complete manifest to
+reject unsupported semantics, alternate layouts, duplicate/unknown fields,
+false bounds and external references rather than silently dropping them.
+No URI dereferencing, external textures, extensions, material maps or
+arbitrary file access. This deliberately rejects valid noncanonical glTF;
+general import remains a separate gate. OBJ preserves geometry, not PBR;
+GLB-to-GLB preserves the current static self-produced format.
+
+Native release: 71/71 tests, lint 0, native build. Independent CLI oracle:
+47/47 cases, including 20 additional meshes/materials, exact GLB byte
+replay, 132 positions/normals/UVs and 128 face indices checked against
+binary streams, and 25 rejected malformed/unsupported inputs without
+partial stdout. The original 6,820-byte fixture SHA256
+4756a61eafc9bff203749d313dace788c056c92797773be5a715f41b263a7fa4
+replayed exactly. No GPU renderer or independent external-viewer parity
+claimed.

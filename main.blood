@@ -218,13 +218,19 @@ pub fn banner() -> str {
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     provide { std.sys.Host } {
         let args=std.os.args()
+        if args.len()==1 && args[0]=="--studio-lathe-glb" {
+            let raw=std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
+            let req=std.json.decode<StudioGlbRequest>(raw)?
+            match studio_glb_request(req) { .Some(bytes)=>{std.sys.Stdio.write_out(bytes.view_of())?},.None=>{std.sys.Stdio.write_err_bytes("Invalid bounded studio GLB request\n")?; return 2u8} }
+            return 0u8
+        }
         if args.len()==1 && args[0]=="--studio-lathe-obj" {
             let raw=std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
             let req=std.json.decode<StudioLatheRequest>(raw)?
             match studio_lathe_request(req) { .Some(obj)=>{std.sys.Stdio.write_out(obj)?},.None=>{std.sys.Stdio.write_err_bytes("Invalid bounded studio profile or OBJ name\n")?; return 2u8} }
             return 0u8
         }
-        if args.len()!=0 { std.sys.Stdio.write_err_bytes("Usage: sanguine3d [--studio-lathe-obj < request.json]\n")?; return 2u8 }
+        if args.len()!=0 { std.sys.Stdio.write_err_bytes("Usage: sanguine3d [--studio-lathe-obj | --studio-lathe-glb] < request.json\n")?; return 2u8 }
         std.sys.Stdio.write_out(banner())?; std.sys.Stdio.write_out(lane_demo_banner())?; std.sys.Stdio.write_out(studio_demo_banner())?; std.sys.Stdio.write_out(studio_geometry_banner())?; std.sys.Stdio.write_out(studio_qa_banner())?; return 0u8
     }
 }

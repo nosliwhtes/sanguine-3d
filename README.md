@@ -36,4 +36,4 @@ This rewrite uses GPL-3.0-or-later. Upstream Mixar source uses GPL-3.0-or-later 
 
 ## Bloodshot studio candidate
 
-See [BLOODSHOT_INTEGRATION.md](BLOODSHOT_INTEGRATION.md) for native color management, deterministic timeline/tree sampling, camera transforms, bounded procedural lathe/OBJ export and CPU scene preflight. The candidate includes selected MIT-licensed Bloodshot source with the pinned provenance and notice in `third_party/`. GUI, GPU renderer, glTF/GLB and full feature parity remain future integration gates.
+See [BLOODSHOT_INTEGRATION.md](BLOODSHOT_INTEGRATION.md) for native color management, deterministic timeline/tree sampling, camera transforms, bounded procedural lathe/OBJ export and CPU scene preflight. The candidate includes selected MIT-licensed Bloodshot source with the pinned provenance and notice in `third_party/`. The native static GLB exporter now emits validated geometry and a simple PBR material. GUI, GPU renderer, general glTF/GLB import and full feature parity remain future integration gates.

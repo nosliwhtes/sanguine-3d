@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// GLB packing/accessor pattern adapted from Bloodshot src/geometry/io/glb_export.blood
+// (MIT, copyright 2026 Anomaly; see third_party/BLOODSHOT-MIT-LICENSE.txt).
+namespace sanguine3d
+@derive(Copy, std.Json)
+pub struct StudioPbr { pub r:u64, pub g:u64, pub b:u64, pub a:u64, pub metallic:f32, pub roughness:f32 }
+@derive(std.Json)
+pub struct StudioGlbRequest { pub name:str, pub profile:Vec<StudioProfile>, pub segments:u64, pub material:StudioPbr }
+priv fn studio_material_ok(m:StudioPbr) -> bool {
+    m.r<=255&&m.g<=255&&m.b<=255&&m.a<=255&&std.f32.is_finite(m.metallic)&&std.f32.is_finite(m.roughness)&&m.metallic>=0.0&&m.metallic<=1.0&&m.roughness>=0.0&&m.roughness<=1.0
+}
+priv fn studio_glb_name_ok(name:str) -> bool {
+    if name.is_empty()||name.len()>64 {return false}
+    for i in 0..name.len() { let b=name.byte(i); if !((b>=65&&b<=90)||(b>=97&&b<=122)||(b>=48&&b<=57)||b==45||b==95||b==46) {return false} }
+    true
+}
+priv fn studio_gltf_float(mut out:std.bytes.Bytes,x:f32) {
+    let buf:[u8;32]=[0u8;32]; let at:u64=0
+    std.json.put_f32(mut buf,mut at,if x==0.0 {0.0} else {x})
+    out.push_bytes(buf[0..at])
+}
+priv fn studio_gltf_vec(mut out:std.bytes.Bytes,v:bloodshot.V3) {
+    out.push_byte('['); studio_gltf_float(mut out,v.x); out.push_byte(','); studio_gltf_float(mut out,v.y); out.push_byte(','); studio_gltf_float(mut out,v.z); out.push_byte(']')
+}
+// One static, embedded mesh+PBR material. GLB has self-contained position,
+// normal, texture coordinate, and unsigned index streams, with exact bounds.
+pub fn StudioMesh.glb(mesh:StudioMesh,name:str,m:StudioPbr) -> Option<std.bytes.Bytes> {
+    if !mesh.valid()||!studio_material_ok(m)||!studio_glb_name_ok(name) {return .None}
+    let n=mesh.verts.len(); let cnt=mesh.indices.len()
+    let bin=std.bytes.Bytes.with_capacity(n*32+cnt*4)
+    let lo=mesh.verts[0].pos; let hi=mesh.verts[0].pos
+    for v in mesh.verts {
+        lo=bloodshot.v3(std.f32.min(lo.x,v.pos.x),std.f32.min(lo.y,v.pos.y),std.f32.min(lo.z,v.pos.z))
+        hi=bloodshot.v3(std.f32.max(hi.x,v.pos.x),std.f32.max(hi.y,v.pos.y),std.f32.max(hi.z,v.pos.z))
+        bin.push_u32_le(v.pos.x.to_bits()); bin.push_u32_le(v.pos.y.to_bits()); bin.push_u32_le(v.pos.z.to_bits())
+    }
+    let normaloff=bin.len()
+    for v in mesh.verts { bin.push_u32_le(v.normal.x.to_bits()); bin.push_u32_le(v.normal.y.to_bits()); bin.push_u32_le(v.normal.z.to_bits()) }
+    let uvoff=bin.len()
+    for v in mesh.verts { bin.push_u32_le(v.u.to_bits()); bin.push_u32_le((1.0f32-v.v).to_bits()) }
+    let idxoff=bin.len()
+    for i in mesh.indices { bin.push_u32_le(i.to_u32()) }
+    let json=std.bytes.Bytes.new()
+    json.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Sanguine 3D\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"${name}\",\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0,\"mode\":4}]}],\"buffers\":[{\"byteLength\":${bin.len()}}],")
+    json.push_str("\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":${normaloff},\"target\":34962},{\"buffer\":0,\"byteOffset\":${normaloff},\"byteLength\":${uvoff-normaloff},\"target\":34962},{\"buffer\":0,\"byteOffset\":${uvoff},\"byteLength\":${idxoff-uvoff},\"target\":34962},{\"buffer\":0,\"byteOffset\":${idxoff},\"byteLength\":${bin.len()-idxoff},\"target\":34963}],")
+    json.push_str("\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":${n},\"type\":\"VEC3\",\"min\":")
+    studio_gltf_vec(mut json,lo); json.push_str(",\"max\":"); studio_gltf_vec(mut json,hi)
+    json.push_str("},{\"bufferView\":1,\"componentType\":5126,\"count\":${n},\"type\":\"VEC3\"},{\"bufferView\":2,\"componentType\":5126,\"count\":${n},\"type\":\"VEC2\"},{\"bufferView\":3,\"componentType\":5125,\"count\":${cnt},\"type\":\"SCALAR\"}],")
+    json.push_str("\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[")
+    studio_gltf_float(mut json,bloodshot.color.Transfer.Srgb.decode(m.r.to_f64()/255.0).to_f32()); json.push_byte(',')
+    studio_gltf_float(mut json,bloodshot.color.Transfer.Srgb.decode(m.g.to_f64()/255.0).to_f32()); json.push_byte(',')
+    studio_gltf_float(mut json,bloodshot.color.Transfer.Srgb.decode(m.b.to_f64()/255.0).to_f32()); json.push_byte(',')
+    studio_gltf_float(mut json,m.a.to_f32()/255.0); json.push_str("],\"metallicFactor\":"); studio_gltf_float(mut json,m.metallic); json.push_str(",\"roughnessFactor\":"); studio_gltf_float(mut json,m.roughness)
+    json.push_str(if m.a<255 {"},\"alphaMode\":\"BLEND\"}]}"} else {"},\"alphaMode\":\"OPAQUE\"}]}"})
+    while json.len()%4!=0 {json.push_byte(32u8)}
+    let total=28+json.len()+bin.len()
+    if total>16777216 { return .None }
+    let out=std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(0x4654_6C67u32); out.push_u32_le(2u32); out.push_u32_le(total.to_u32())
+    out.push_u32_le(json.len().to_u32()); out.push_u32_le(0x4E4F_534Au32); out.push_bytes(json.view_of())
+    out.push_u32_le(bin.len().to_u32()); out.push_u32_le(0x004E_4942u32); out.push_bytes(bin.view_of())
+    .Some(move out)
+}
+pub fn studio_glb_request(req:StudioGlbRequest) -> Option<std.bytes.Bytes> {
+    if !studio_glb_name_ok(req.name)||!studio_material_ok(req.material) {return .None}
+    match studio_lathe(req.profile,req.segments) { .Some(mesh)=>{mesh.glb(req.name,req.material)},.None=>{.None} }
+}

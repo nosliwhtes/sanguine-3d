@@ -30,3 +30,13 @@ The native demo runs Sanguine's original agent lane, color-managed paint, sample
 3. Evaluate pinned `src/scene`, material, PBR and renderer host packages on the current Blood toolchain. Use existing GPU/FFI dependencies only after verified compatibility; no installation or downloading media in this candidate.
 4. Design a native viewport and editor as the Sanguine human/agent front end, with typed scene diff preview, revision, principal, bounded exact commit and rollback across geometry and paint. Use one authoritative scene graph instead of competing mutable render and editor states.
 5. After real scene render integration, add independent pixel/temporal/geometry checks, actual material/camera/shading, frame hash/random-order parity, deterministic motion blur, glTF/GLB roundtrip and UI/agent parity. Simulation, sculpt/rigging, PBR/texture/bake and compositor are still pending. No audio or movie work. Do not claim Blender or Bloodshot parity from this scoped native slice.
+
+## Second slice: binary glTF 2.0
+
+The same validated procedural mesh now exports self-contained GLB with linear PBR base color, metallic/roughness, alpha mode, UV V-flip, normals and uint32 indices via `--studio-lathe-glb`. Input remains typed bounded JSON (add `material` with 0–255 `r/g/b/a` plus `metallic` and `roughness` in [0,1]). No external URIs/images, arbitrary file paths, hosted services or mesh import. Native deterministic-byte tests and an independent binary parser verified header, chunks, accessor/count/range/alignment, positions/min/max, finite normals, UVs, indices and material values for a 132-vertex/128-triangle GLB.
+
+```sh
+printf '%s\n' '{"name":"Sanguine_Lathe","segments":32,"profile":[{"radius":0.0,"height":0.0},{"radius":1.0,"height":0.0},{"radius":1.0,"height":2.0},{"radius":0.0,"height":2.0}],"material":{"r":128,"g":64,"b":32,"a":255,"metallic":0.25,"roughness":0.4}}' | ./sanguine3d --studio-lathe-glb > lathe.glb
+```
+
+This adds static geometry interchange in Sanguine; a general GLB/glTF reader, multi-mesh scene export, embedded textures, extensions, full PBR rendering and third-party importer parity remain open.

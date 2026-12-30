@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+priv fn glb_test_u32(b:std.bytes.Bytes,i:u64) -> u64 { b.byte(i).to_u64()+256*b.byte(i+1).to_u64()+65536*b.byte(i+2).to_u64()+16777216*b.byte(i+3).to_u64() }
+priv fn glb_test_req() -> StudioGlbRequest { StudioGlbRequest{name:"GLB_Cylinder",segments:32,profile:[StudioProfile{radius:0.0,height:0.0},StudioProfile{radius:1.0,height:0.0},StudioProfile{radius:1.0,height:2.0},StudioProfile{radius:0.0,height:2.0}],material:StudioPbr{r:128,g:64,b:32,a:255,metallic:0.25,roughness:0.4}} }
+test "studio GLB proper header chunks and deterministic bytes" {
+    let r=glb_test_req()
+    match studio_glb_request(r) {
+        .Some(b)=>{
+            assert glb_test_u32(b,0)==0x46546c67 && glb_test_u32(b,4)==2 && glb_test_u32(b,8)==b.len()
+            let j=glb_test_u32(b,12)
+            assert j%4==0 && glb_test_u32(b,16)==0x4e4f534a
+            let k=20+j
+            assert glb_test_u32(b,k)==132*32+384*4 && glb_test_u32(b,k+4)==0x004e4942 && k+8+glb_test_u32(b,k)==b.len()
+            match studio_glb_request(r) { .Some(c)=>{assert b.len()==c.len();for i in 0..b.len(){assert b.byte(i)==c.byte(i)}},.None=>{assert false} }
+        },.None=>{assert false}
+    }
+}
+test "studio GLB rejects invalid material and injected name" {
+    let r=glb_test_req()
+    r.material.roughness=std.f32.NAN
+    assert studio_glb_request(r) is .None
+    r.material.roughness=0.4
+    r.material.r=256
+    assert studio_glb_request(r) is .None
+    r.material.r=128
+    r.name="bad\"name"
+    assert studio_glb_request(r) is .None
+}

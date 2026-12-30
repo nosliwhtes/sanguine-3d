@@ -10,3 +10,5 @@ Upstream: https://github.com/anomalyco/bloodshot, `dev` commit `2cd52fb5b5124938
 | studio_geometry.blood | src/geometry/mesh/mesh3d_primitives.blood | Adapt profile-ring topology and seam/cap construction to bounded Sanguine mesh, normal/UV, checked OBJ and native typed input. |
 
 The reference source targets Bloodshot's own toolchain (README says Blood 0.0.23); this isolated candidate passed Sanguine's installed Blood 0.0.26. Do not infer entire upstream engine compatibility from these modules. The public repository's MIT notice does not automatically license unrelated media or its separately attributed third-party material. Review each new import independently.
+
+`studio_glb.blood` adapts the GLB header/chunk packing and accessor layout approach from upstream `src/geometry/io/glb_export.blood`. It emits only one bounded static mesh with positions, normals, flipped-V UVs, uint32 indices and a linear metallic-roughness material. Upstream full scene/image/texture/extension code and assets remain outside this candidate.

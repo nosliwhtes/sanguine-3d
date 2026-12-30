@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Sanguine checked native scene document codec. Typed import/export
+// round-trip over existing Studio scene contracts. Strict version/bounds
+// and hierarchy validation, no paths/URIs or live mutation.
+namespace sanguine3d
+@derive(Copy, std.Json)
+pub struct StudioDocKey { pub time_ns:u64, pub ox:f32, pub oy:f32, pub oz:f32, pub yaw:f32, pub sx:f32, pub sy:f32, pub sz:f32 }
+@derive(std.Json)
+pub struct StudioDocNode { pub id:str, pub source:u64, pub parent:u64, pub visible:bool, pub keys:Vec<StudioDocKey> }
+@derive(std.Json)
+pub struct StudioDoc { pub version:u64, pub clock_num:u64, pub clock_den:u64, pub frames:u64, pub nodes:Vec<StudioDocNode> }
+priv fn doc_id_ok(x:str) -> bool {
+    if x.is_empty() || x.len()>64 { return false }
+    for i in 0..x.len() { let b=x.byte(i); if !((b>=65 && b<=90)||(b>=97 && b<=122)||(b>=48 && b<=57)||b==45||b==95||b==46) { return false } }
+    true
+}
+priv fn doc_key_ok(k:StudioDocKey) -> bool {
+    k.time_ns<=1000000000000000000 && std.f32.is_finite(k.ox) && std.f32.abs(k.ox)<=1000000.0 &&
+    std.f32.is_finite(k.oy) && std.f32.abs(k.oy)<=1000000.0 && std.f32.is_finite(k.oz) && std.f32.abs(k.oz)<=1000000.0 &&
+    std.f32.is_finite(k.yaw) && std.f32.abs(k.yaw)<=1000000.0 &&
+    std.f32.is_finite(k.sx) && std.f32.is_finite(k.sy) && std.f32.is_finite(k.sz) &&
+    k.sx>=0.0001 && k.sy>=0.0001 && k.sz>=0.0001 && k.sx<=1000.0 && k.sy<=1000.0 && k.sz<=1000.0
+}
+// Export nodes to a versioned canonical JSON document. Rejects oversized,
+// duplicate, unknown-depth, or invalid inputs before encoding.
+pub fn studio_doc_export(nodes:Vec<StudioNode>, clock:StudioClock) -> Option<str> {
+    if nodes.len()>256 || clock.numerator==0 || clock.numerator>240000 || clock.denominator==0 || clock.denominator>1001 ||
+       clock.numerator<clock.denominator || clock.numerator>240*clock.denominator || clock.frames==0 || clock.frames>1000000 { return .None }
+    let out:Vec<StudioDocNode>=[]
+    for i in 0..nodes.len() {
+        let n=nodes[i]
+        if !doc_id_ok(n.id) || (n.parent!=std.u64.MAX && n.parent>=i) || n.keys.len()>1024 { return .None }
+        for j in 0..i { if nodes[j].id==n.id { return .None } }
+        let ks:Vec<StudioDocKey>=[]
+        for k in n.keys {
+            if !doc_key_ok(StudioDocKey{time_ns:k.time_ns,ox:k.offset.x,oy:k.offset.y,oz:k.offset.z,yaw:k.yaw,sx:k.scale.x,sy:k.scale.y,sz:k.scale.z}) { return .None }
+            ks.push(StudioDocKey{time_ns:k.time_ns,ox:k.offset.x,oy:k.offset.y,oz:k.offset.z,yaw:k.yaw,sx:k.scale.x,sy:k.scale.y,sz:k.scale.z})
+        }
+        out.push(StudioDocNode{id:n.id.clone(),source:n.source,parent:n.parent,visible:n.visible,keys:move ks})
+    }
+    .Some(std.json.encode(StudioDoc{version:1,clock_num:clock.numerator,clock_den:clock.denominator,frames:clock.frames,nodes:move out}))
+}
+// Import a versioned document back to typed nodes. Rejects unknown version,
+// oversized/cycle/depth violations, malformed JSON, and unknown keys by
+// re-encoding the validated document and requiring byte equality.
+pub fn studio_doc_import(raw:str) -> Option<Vec<StudioNode>> {
+    if raw.is_empty() || raw.len()>1048576 { return .None }
+    let doc=try { std.json.decode<StudioDoc>(raw)? } catch { std.json.Bad{..}=>{ return .None } }
+    if doc.version!=1 || doc.nodes.len()>256 || doc.clock_num==0 || doc.clock_num>240000 || doc.clock_den==0 || doc.clock_den>1001 ||
+       doc.clock_num<doc.clock_den || doc.clock_num>240*doc.clock_den || doc.frames==0 || doc.frames>1000000 { return .None }
+    let nodes:Vec<StudioNode>=[]
+    for i in 0..doc.nodes.len() {
+        let n=doc.nodes[i]
+        if !doc_id_ok(n.id) || (n.parent!=std.u64.MAX && n.parent>=i) || n.keys.len()>1024 { return .None }
+        for j in 0..i { if doc.nodes[j].id==n.id { return .None } }
+        let ks:Vec<StudioKey>=[]
+        let prior:u64=0
+        for k in 0..n.keys.len() {
+            let key=n.keys[k]
+            if !doc_key_ok(key) || (k>0 && key.time_ns<=prior) { return .None }
+            prior=key.time_ns
+            ks.push(StudioKey{time_ns:key.time_ns,offset:bloodshot.v3(key.ox,key.oy,key.oz),yaw:key.yaw,scale:bloodshot.v3(key.sx,key.sy,key.sz)})
+        }
+        nodes.push(StudioNode{id:n.id.clone(),source:n.source,parent:n.parent,visible:n.visible,keys:move ks})
+    }
+    // Canonical byte check: re-export and require exact document equality.
+    let clock=StudioClock{numerator:doc.clock_num,denominator:doc.clock_den,frames:doc.frames}
+    match studio_doc_export(nodes,clock) {
+        .Some(back)=>{ if back!=raw { return .None } },
+        .None=>{ return .None }
+    }
+    .Some(move nodes)
+}
+pub fn studio_doc_banner() -> str {
+    let clock=StudioClock{numerator:24,denominator:1,frames:24}
+    let nodes:Vec<StudioNode>=[StudioNode{id:"cube",source:0,parent:std.u64.MAX,visible:true,keys:[StudioKey{time_ns:0,offset:bloodshot.v3(0.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)},StudioKey{time_ns:1000000000,offset:bloodshot.v3(2.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)}]}]
+    match studio_doc_export(nodes,clock) {
+        .Some(d)=>{ match studio_doc_import(d) { .Some(n)=>{ "studio_doc roundtrip=${d.len()} nodes=${n.len()} keys=${n[0].keys.len()}\n" }, .None=>{ "studio_doc invalid\n" } } },
+        .None=>{ "studio_doc invalid\n" }
+    }
+}

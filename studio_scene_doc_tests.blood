@@ -32,16 +32,50 @@ test "studio doc rejects malformed and unknown fields" {
         .None=>{ assert false }
     }
 }
-test "studio doc sampled frame equivalence" {
+test "studio doc envelope keeps imported clock" {
     match studio_doc_export(doc_test_nodes(),doc_test_clock()) {
-        .Some(a)=>{ match studio_doc_import(a) {
-            .Some(n)=>{
-                let scene=demo_scene()
-                let fa=match studio_frame(scene,doc_test_nodes(),doc_test_clock(),12,StudioTiming.identity()) { .Some(f)=>f, .None=>{ assert false; studio_frame(scene,n,doc_test_clock(),12,StudioTiming.identity()).unwrap_or(StudioFrame{time_ns:0,source_ns:0,shutter:bloodshot.TimeMap.scaled(1.0).sample(std.time.Duration{ns:0},std.time.Duration{ns:0}),nodes:[],triangles:0}) } }
-                let fb=match studio_frame(scene,n,doc_test_clock(),12,StudioTiming.identity()) { .Some(f)=>f, .None=>{ assert false; fa } }
-                assert fa.time_ns==fb.time_ns && fa.triangles==fb.triangles && fa.nodes.len()==fb.nodes.len()
-                assert fa.nodes[1].world.origin.x==fb.nodes[1].world.origin.x
-            }, .None=>{ assert false } } },
+        .Some(a)=>{ match studio_doc_import_envelope(a) {
+            .Some(env)=>{ assert env.clock.numerator==24 && env.clock.denominator==1 && env.clock.frames==48 && env.nodes.len()==2 },
+            .None=>{ assert false } } },
         .None=>{ assert false }
+    }
+    let alt=StudioClock{numerator:30000,denominator:1001,frames:60}
+    match studio_doc_export(doc_test_nodes(),alt) {
+        .Some(a)=>{ match studio_doc_import_envelope(a) {
+            .Some(env)=>{ assert env.clock.numerator==30000 && env.clock.denominator==1001 && env.clock.frames==60 && env.nodes.len()==2 },
+            .None=>{ assert false } } },
+        .None=>{ assert false }
+    }
+}
+test "studio doc exporter input ordering and byte symmetry" {
+    match studio_doc_export(doc_test_nodes(),doc_test_clock()) {
+        .Some(a)=>{ match studio_doc_export(doc_test_nodes(),doc_test_clock()) {
+            .Some(b)=>{ assert a==b },
+            .None=>{ assert false } }
+            match studio_doc_import(a) { .Some(n)=>{ assert n.len()==2 }, .None=>{ assert false } }
+            let trail=a.clone(); trail.push(" ")
+            assert studio_doc_import(trail) is .None },
+        .None=>{ assert false }
+    }
+    let base=doc_test_nodes()
+    let swapped:Vec<StudioNode>=[StudioNode{id:base[1].id.clone(),source:base[1].source,parent:0,visible:base[1].visible,keys:[]},StudioNode{id:base[0].id.clone(),source:base[0].source,parent:std.u64.MAX,visible:base[0].visible,keys:[]}]
+    assert studio_doc_export(swapped,doc_test_clock()) is .None
+}
+test "studio doc same scene arbitrary frames" {
+    for pair in [[24u64,1u64,48u64],[30000u64,1001u64,60u64]] {
+        let clock=StudioClock{numerator:pair[0],denominator:pair[1],frames:pair[2]}
+        match studio_doc_export(doc_test_nodes(),clock) {
+            .Some(a)=>{ match studio_doc_import_envelope(a) {
+                .Some(env)=>{
+                    let scene=demo_scene()
+                    for pick in [0u64,clock.frames/2,clock.frames-1] {
+                        match studio_frame(scene,env.nodes,env.clock,pick,StudioTiming.identity()) {
+                            .Some(f)=>{ assert f.time_ns==pick*pair[1]*1000000000/pair[0] },
+                            .None=>{ assert false }
+                        }
+                    }
+                }, .None=>{ assert false } } },
+            .None=>{ assert false }
+        }
     }
 }

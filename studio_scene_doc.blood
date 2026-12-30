@@ -9,6 +9,14 @@ pub struct StudioDocKey { pub time_ns:u64, pub ox:f32, pub oy:f32, pub oz:f32, p
 pub struct StudioDocNode { pub id:str, pub source:u64, pub parent:u64, pub visible:bool, pub keys:Vec<StudioDocKey> }
 @derive(std.Json)
 pub struct StudioDoc { pub version:u64, pub clock_num:u64, pub clock_den:u64, pub frames:u64, pub nodes:Vec<StudioDocNode> }
+// Full typed envelope: import returns clock+nodes so the CLI no longer
+// substitutes a fixed clock/demo scene. Export and import use one shared
+// canonical ordering (document order) and one serialized-size bound
+// (1048576 bytes); import enforces byte symmetry against it.
+pub struct StudioDocEnvelope { pub clock:StudioClock, pub nodes:Vec<StudioNode> }
+pub fn studio_doc_limits() -> str {
+    "studio_doc version=1 nodes<=256 keys<=1024 bytes<=1048576 clock=fps<=240 den<=1001 frames<=1000000 ordering=document-order symmetry=exact-bytes\n"
+}
 priv fn doc_id_ok(x:str) -> bool {
     if x.is_empty() || x.len()>64 { return false }
     for i in 0..x.len() { let b=x.byte(i); if !((b>=65 && b<=90)||(b>=97 && b<=122)||(b>=48 && b<=57)||b==45||b==95||b==46) { return false } }
@@ -40,10 +48,12 @@ pub fn studio_doc_export(nodes:Vec<StudioNode>, clock:StudioClock) -> Option<str
     }
     .Some(std.json.encode(StudioDoc{version:1,clock_num:clock.numerator,clock_den:clock.denominator,frames:clock.frames,nodes:move out}))
 }
-// Import a versioned document back to typed nodes. Rejects unknown version,
-// oversized/cycle/depth violations, malformed JSON, and unknown keys by
-// re-encoding the validated document and requiring byte equality.
-pub fn studio_doc_import(raw:str) -> Option<Vec<StudioNode>> {
+// Import a versioned document back to a typed envelope (clock+nodes).
+// Rejects unknown version, oversized/cycle/depth violations, malformed
+// JSON, and unknown keys by re-encoding the validated document and
+// requiring byte equality. Envelope import keeps the document clock;
+// the legacy Vec-only wrapper below delegates to it.
+pub fn studio_doc_import_envelope(raw:str) -> Option<StudioDocEnvelope> {
     if raw.is_empty() || raw.len()>1048576 { return .None }
     let doc=try { std.json.decode<StudioDoc>(raw)? } catch { std.json.Bad{..}=>{ return .None } }
     if doc.version!=1 || doc.nodes.len()>256 || doc.clock_num==0 || doc.clock_num>240000 || doc.clock_den==0 || doc.clock_den>1001 ||
@@ -63,13 +73,18 @@ pub fn studio_doc_import(raw:str) -> Option<Vec<StudioNode>> {
         }
         nodes.push(StudioNode{id:n.id.clone(),source:n.source,parent:n.parent,visible:n.visible,keys:move ks})
     }
-    // Canonical byte check: re-export and require exact document equality.
     let clock=StudioClock{numerator:doc.clock_num,denominator:doc.clock_den,frames:doc.frames}
     match studio_doc_export(nodes,clock) {
         .Some(back)=>{ if back!=raw { return .None } },
         .None=>{ return .None }
     }
-    .Some(move nodes)
+    .Some(StudioDocEnvelope{clock:clock,nodes:move nodes})
+}
+pub fn studio_doc_import(raw:str) -> Option<Vec<StudioNode>> {
+    match studio_doc_import_envelope(raw) {
+        .Some(env)=>{ .Some(env.nodes) },
+        .None=>{ .None }
+    }
 }
 pub fn studio_doc_banner() -> str {
     let clock=StudioClock{numerator:24,denominator:1,frames:24}

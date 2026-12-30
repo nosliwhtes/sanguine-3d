@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Original, isolated Sanguine agent/paint/editor/provider contract. No network or GPU effects.
+namespace sanguine3d
+
+@derive(Copy, Eq, Show)
+pub enum LaneTool { PaintOpacity, PaintVisibility, EditorSpace, Rollback }
+@derive(Copy, Eq, Show)
+pub enum EditorSpace { Layers, Properties, Assets, Chat }
+@derive(Copy, Eq, Show)
+pub enum LaneRole { Viewer, Editor }
+@derive(Eq, Show)
+pub struct LayerControl { pub id: str, pub opacity: u64, pub visible: bool }
+@derive(Eq, Show)
+pub struct LaneCommand {
+    pub intent: str,
+    pub principal: str,
+    pub revision: u64,
+    pub tool: LaneTool,
+    pub target: str,
+    pub value: u64
+}
+@derive(Eq, Show)
+pub struct LaneReceipt {
+    pub command: LaneCommand,
+    pub before: u64,
+    pub after: u64,
+    pub result_revision: u64
+}
+pub struct LaneState {
+    pub revision: u64,
+    pub layers: Vec<LayerControl>,
+    pub space: EditorSpace,
+    pub receipts: Vec<LaneReceipt>
+}
+pub struct LaneDecision {
+    pub accepted: bool,
+    pub replayed: bool,
+    pub reason: str,
+    pub receipt: Option<LaneReceipt>
+}
+pub struct LaneResult {
+    pub decision: LaneDecision,
+    pub state: LaneState
+}
+
+priv fn token_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95 || b == 46) { return false }
+    }
+    true
+}
+priv fn space_value(s: EditorSpace) -> u64 {
+    if s == .Layers { return 0 }
+    if s == .Properties { return 1 }
+    if s == .Assets { return 2 }
+    3
+}
+priv fn value_space(n: u64) -> EditorSpace {
+    if n == 0 { return .Layers }
+    if n == 1 { return .Properties }
+    if n == 2 { return .Assets }
+    .Chat
+}
+priv fn layer_index(s: LaneState, id: str) -> u64 {
+    let idx = std.u64.MAX
+    for i in 0..s.layers.len() {
+        if s.layers[i].id == id {
+            if idx != std.u64.MAX { return std.u64.MAX }
+            idx = i
+        }
+    }
+    idx
+}
+priv fn rejected_lane(reason: str) -> LaneDecision {
+    LaneDecision { accepted:false, replayed:false, reason:reason.clone(), receipt:.None }
+}
+priv fn receipt_lane(c: LaneCommand, before: u64, after: u64, replay: bool) -> LaneDecision {
+    LaneDecision { accepted:true, replayed:replay, reason:if replay { "Already applied" } else { "Review exact change" }, receipt:.Some(LaneReceipt { command:c.clone(), before:before, after:after, result_revision:c.revision+1 }) }
+}
+priv fn same_lane_command(a: LaneCommand,b: LaneCommand) -> bool {
+    a.intent == b.intent && a.principal == b.principal && a.revision == b.revision && a.tool == b.tool && a.target == b.target && a.value == b.value
+}
+priv fn lane_before(s: LaneState, t: LaneTool, target: str) -> Option<u64> {
+    if t == .EditorSpace {
+        if target != "workspace" { return .None }
+        return .Some(space_value(s.space))
+    }
+    let i = layer_index(s,target)
+    if i == std.u64.MAX { return .None }
+    if t == .PaintOpacity { return .Some(s.layers[i].opacity) }
+    if t == .PaintVisibility { return .Some(if s.layers[i].visible { 1 } else { 0 }) }
+    .None
+}
+priv fn receipt_range(t:LaneTool,n:u64) -> bool {
+    (t == .PaintOpacity && n <= 255) || (t == .PaintVisibility && n <= 1) || (t == .EditorSpace && n <= 3)
+}
+priv fn lane_state_valid(s: LaneState) -> bool {
+    if s.revision != s.receipts.len() || s.layers.len() > 256 || s.receipts.len() > 4096 { return false }
+    for i in 0..s.layers.len() {
+        if !token_ok(s.layers[i].id) || s.layers[i].opacity > 255 { return false }
+        for j in 0..i { if s.layers[i].id == s.layers[j].id { return false } }
+    }
+    for i in 0..s.receipts.len() {
+        let r = s.receipts[i]
+        if r.command.revision != i || r.result_revision != i+1 || !token_ok(r.command.intent) || !token_ok(r.command.principal) { return false }
+        if !token_ok(r.command.target) || r.before == r.after { return false }
+        if r.command.tool == .Rollback {
+            if i == 0 || r.command.value != 0 { return false }
+            let prior=s.receipts[i-1]
+            if prior.command.tool == .Rollback || prior.command.intent != r.command.target || prior.command.principal != r.command.principal || r.before != prior.after || r.after != prior.before { return false }
+        } else if !receipt_range(r.command.tool,r.before) || !receipt_range(r.command.tool,r.after) || r.command.value != r.after {
+            return false
+        }
+        for j in 0..i { if r.command.intent == s.receipts[j].command.intent { return false } }
+    }
+    true
+}
+pub fn lane_preview(s: LaneState, c: LaneCommand, authenticated: str, role: LaneRole) -> LaneDecision {
+    if !lane_state_valid(s) { return rejected_lane("Invalid lane snapshot") }
+    if role != .Editor || c.principal != authenticated || !token_ok(authenticated) || !token_ok(c.intent) || !token_ok(c.target) || c.revision == std.u64.MAX {
+        return rejected_lane("Denied: authenticated editor and stable IDs required")
+    }
+    for r in s.receipts {
+        if r.command.intent == c.intent {
+            if same_lane_command(r.command,c) && r.result_revision == c.revision+1 {
+                return receipt_lane(c,r.before,r.after,true)
+            }
+            return rejected_lane("Intent identity already used for another command")
+        }
+    }
+    if c.revision != s.revision || s.revision >= 4096 { return rejected_lane("Revision conflict or exhausted") }
+    if c.tool == .Rollback {
+        // Rollback is a new recorded inverse; only the last local mutation is reversible.
+        if s.receipts.is_empty() { return rejected_lane("Nothing to roll back") }
+        let r = s.receipts[s.receipts.len()-1]
+        if r.command.intent != c.target || r.command.principal != authenticated || r.command.tool == .Rollback || c.value != 0 || r.result_revision != s.revision {
+            return rejected_lane("Rollback requires the latest owned mutation")
+        }
+        let current = lane_before(s,r.command.tool,r.command.target)
+        match current {
+            .Some(n) => { if n != r.after { return rejected_lane("State changed after receipt") } },
+            .None => { return rejected_lane("Rollback target missing") }
+        }
+        return receipt_lane(c,r.after,r.before,false)
+    }
+    if (c.tool == .PaintOpacity && c.value > 255) || (c.tool == .PaintVisibility && c.value > 1) || (c.tool == .EditorSpace && c.value > 3) { return rejected_lane("Typed value out of range") }
+    match lane_before(s,c.tool,c.target) {
+        .Some(n) => {
+            if n == c.value { return rejected_lane("No change") }
+            if (c.tool == .PaintOpacity && n > 255) { return rejected_lane("Invalid layer state") }
+            return receipt_lane(c,n,c.value,false)
+        },
+        .None => { return rejected_lane("Unknown or ambiguous target") }
+    }
+}
+pub fn lane_commit(move s: LaneState,c: LaneCommand,authenticated: str,role: LaneRole,preview: LaneReceipt) -> LaneResult {
+    let decision = lane_preview(s,c,authenticated,role)
+    if !decision.accepted || decision.replayed { return LaneResult { decision:move decision, state:move s } }
+    let actual = match decision.receipt {
+        .Some(r) => { r.clone() },
+        .None => { return LaneResult { decision:rejected_lane("Missing preview"),state:move s } }
+    }
+    if !same_lane_command(actual.command,preview.command) || actual.before != preview.before || actual.after != preview.after || actual.result_revision != preview.result_revision {
+        return LaneResult { decision:rejected_lane("Preview changed; review again"),state:move s }
+    }
+    let t = c.tool
+    let target = c.target.clone()
+    let value = actual.after
+    if t == .Rollback {
+        let prior = s.receipts[s.receipts.len()-1]
+        t = prior.command.tool
+        target = prior.command.target.clone()
+    }
+    if t == .EditorSpace { s.space = value_space(value) }
+    else {
+        let i = layer_index(s,target)
+        if t == .PaintOpacity { s.layers[i].opacity = value }
+        else { s.layers[i].visible = value == 1 }
+    }
+    s.revision += 1
+    s.receipts.push(actual)
+    LaneResult { decision:move decision,state:move s }
+}
+
+// Straight-alpha, integer channel compositor. Mask and opacity multiply coverage.
+// Bounded before multiplication; no overflow or invalid channels can enter this lane.
+@derive(Copy, Eq, Show)
+pub struct LanePixel { pub r: u64, pub g: u64, pub b: u64, pub a: u64 }
+@derive(Copy)
+pub struct LanePaint { pub pixel: LanePixel, pub opacity: u64, pub mask: u64, pub visible: bool }
+@derive(Copy)
+pub struct PixelResult { pub accepted: bool, pub pixel: LanePixel }
+priv fn pixel_ok(p: LanePixel) -> bool { p.r <= 255 && p.g <= 255 && p.b <= 255 && p.a <= 255 }
+priv fn divide_round(n: u64,d: u64) -> u64 { (n+d/2)/d }
+priv fn blend_channel(t: u64,b: u64,ta: u64,ba: u64,den: u64) -> u64 {
+    divide_round(t*ta*255+b*ba*(255-ta),den)
+}
+pub fn lane_composite(layers: Vec<LanePaint>) -> PixelResult {
+    let out = LanePixel {r:0,g:0,b:0,a:0}
+    for l in layers {
+        if !pixel_ok(l.pixel) || l.opacity > 255 || l.mask > 255 { return PixelResult { accepted:false,pixel:LanePixel{r:0,g:0,b:0,a:0} } }
+        if !l.visible { continue }
+        let ta = divide_round(l.pixel.a*l.opacity*l.mask,65025)
+        if ta == 0 { continue }
+        let den = ta*255+out.a*(255-ta)
+        out = LanePixel {r:blend_channel(l.pixel.r,out.r,ta,out.a,den),g:blend_channel(l.pixel.g,out.g,ta,out.a,den),b:blend_channel(l.pixel.b,out.b,ta,out.a,den),a:divide_round(den,255)}
+    }
+    PixelResult{accepted:true,pixel:out}
+}
+
+@derive(Copy, Eq, Show)
+pub enum GenerationMode { TextToMesh, ImageToMesh }
+@derive(Copy, Eq, Show)
+pub enum LaneProvider { Hosted, Byok, Local }
+pub struct ProviderSpec {
+    pub request_id: str,
+    pub mode: GenerationMode,
+    pub provider: LaneProvider,
+    pub adapter_id: str,
+    pub prompt: str,
+    pub image_ids: Vec<str>,
+    pub credential_alias: str,
+    pub max_cost_cents: u64,
+    pub retopology: bool,
+    pub unwrap_uv: bool
+}
+pub struct ProviderGrant { pub exact_request: ProviderSpec, pub allow_network: bool, pub approved_cost_cents: u64 }
+pub struct ProviderDecision { pub accepted: bool, pub network_needed: bool, pub reason: str }
+priv fn deny_provider(reason: str) -> ProviderDecision { ProviderDecision{accepted:false,network_needed:false,reason:reason.clone()} }
+priv fn nonblank(s:str) -> bool {
+    for i in 0..s.len() { if s.byte(i) > 32 { return true } }
+    false
+}
+priv fn same_provider_request(p: ProviderSpec,q: ProviderSpec) -> bool {
+    if p.request_id != q.request_id || p.mode != q.mode || p.provider != q.provider || p.adapter_id != q.adapter_id || p.prompt != q.prompt || p.credential_alias != q.credential_alias || p.max_cost_cents != q.max_cost_cents || p.retopology != q.retopology || p.unwrap_uv != q.unwrap_uv || p.image_ids.len() != q.image_ids.len() { return false }
+    for i in 0..p.image_ids.len() { if p.image_ids[i] != q.image_ids[i] { return false } }
+    true
+}
+pub fn lane_provider_preflight(p: ProviderSpec, g: ProviderGrant) -> ProviderDecision {
+    if !token_ok(p.request_id) || !token_ok(p.adapter_id) || !same_provider_request(p,g.exact_request) || !nonblank(p.prompt) || p.prompt.len() > 8192 { return deny_provider("Invalid request identity or prompt") }
+    if p.image_ids.len() > 16 || (p.mode == .TextToMesh && !p.image_ids.is_empty()) || (p.mode == .ImageToMesh && p.image_ids.is_empty()) { return deny_provider("Image count does not match generation mode") }
+    for i in 0..p.image_ids.len() {
+        if !token_ok(p.image_ids[i]) { return deny_provider("Use an authorized asset ID, not a path or URL") }
+        for j in 0..i { if p.image_ids[i] == p.image_ids[j] { return deny_provider("Duplicate input asset") } }
+    }
+    if p.provider == .Local {
+        if !p.credential_alias.is_empty() || p.max_cost_cents != 0 { return deny_provider("Local adapter cannot carry a credential or paid budget") }
+        return ProviderDecision{accepted:true,network_needed:false,reason:"Validated offline contract; no generation executed"}
+    }
+    if p.provider == .Byok && !token_ok(p.credential_alias) { return deny_provider("BYOK requires a host credential alias") }
+    if p.provider == .Hosted && !p.credential_alias.is_empty() { return deny_provider("Hosted account uses a host-managed credential") }
+    if !g.allow_network || p.max_cost_cents > g.approved_cost_cents { return deny_provider("Network or spend approval missing") }
+    ProviderDecision{accepted:true,network_needed:true,reason:"Contract valid; adapter and exact host approval still required"}
+}
+
+// Local search only. Stable IDs and tags belong to supplied, authorized assets;
+// no embeddings, licenses, downloads, remote search or inferred rights.
+pub struct LaneAsset { pub id: str, pub tags: Vec<str>, pub eligible: bool }
+pub struct SearchResult { pub accepted: bool, pub ids: Vec<str> }
+priv fn string_vector_contains(xs: Vec<str>, q: str) -> bool {
+    for x in xs { if x == q { return true } }
+    false
+}
+pub fn lane_asset_search(assets: Vec<LaneAsset>, wanted: str) -> SearchResult {
+    let ids: Vec<str> = []
+    let seen: Vec<str> = []
+    if wanted.is_empty() || wanted.len() > 128 { return SearchResult{accepted:false,ids:[]} }
+    for a in assets {
+        if !token_ok(a.id) || string_vector_contains(seen,a.id) { return SearchResult{accepted:false,ids:[]} }
+        seen.push(a.id.clone())
+        if a.eligible && string_vector_contains(a.tags,wanted) { ids.push(a.id.clone()) }
+    }
+    SearchResult{accepted:true,ids:move ids}
+}
+pub struct BoardReference { pub asset_id: str, pub tags: Vec<str>, pub weight: u64 }
+@derive(Copy)
+pub struct BoardScore { pub accepted: bool, pub score: u64 }
+pub fn lane_board_score(board: Vec<BoardReference>,wanted: str) -> BoardScore {
+    let seen: Vec<str> = []
+    let score: u64 = 0
+    if wanted.is_empty() || wanted.len() > 128 { return BoardScore{accepted:false,score:0} }
+    for item in board {
+        if !token_ok(item.asset_id) || string_vector_contains(seen,item.asset_id) || item.weight > 1000 { return BoardScore{accepted:false,score:0} }
+        seen.push(item.asset_id.clone())
+        if string_vector_contains(item.tags,wanted) {
+            if score > std.u64.MAX-item.weight { return BoardScore{accepted:false,score:0} }
+            score += item.weight
+        }
+    }
+    BoardScore{accepted:true,score:score}
+}
+
+// Reachable smoke workflow. The app entry exercises each contract without calling
+// a provider or touching an actual editor/GPU. Real scene integration remains a gate.
+pub fn lane_demo_banner() -> str {
+    let state=LaneState{revision:0,layers:[LayerControl{id:"wash",opacity:128,visible:true}],space:.Layers,receipts:[]}
+    let command=LaneCommand{intent:"demo-1",principal:"local-demo",revision:0,tool:.PaintOpacity,target:"wash",value:200}
+    let p=lane_preview(state,command,"local-demo",.Editor)
+    let committed=false
+    match p.receipt {
+        .Some(r) => {
+            let result=lane_commit(move state,command,"local-demo",.Editor,r)
+            committed=result.decision.accepted && result.state.revision==1 && result.state.layers[0].opacity==200
+        },
+        .None => {}
+    }
+    let pixel=lane_composite([LanePaint{pixel:LanePixel{r:255,g:50,b:10,a:128},opacity:255,mask:255,visible:true}])
+    let gen=ProviderSpec{request_id:"demo-job",mode:.TextToMesh,provider:.Local,adapter_id:"local-demo",prompt:"demo chair",image_ids:[],credential_alias:"",max_cost_cents:0,retopology:false,unwrap_uv:false}
+    let preflight=lane_provider_preflight(gen,ProviderGrant{exact_request:gen.clone(),allow_network:false,approved_cost_cents:0})
+    let artifact=lane_artifact_metadata_valid(gen,ProviderArtifact{request_id:"demo-job",adapter_id:"local-demo",asset_id:"generated-placeholder",format:.Glb,bytes:128,vertices:3,triangles:1,retopology_done:false,uv_done:false})
+    let board=lane_board_score([BoardReference{asset_id:"ref1",tags:["blue","blue"],weight:7}],"blue")
+    let search=lane_asset_search([LaneAsset{id:"asset1",tags:["blue","blue"],eligible:true}],"blue")
+    "lane_demo commit=${committed} straight_alpha=${pixel.accepted} pixel_r=${pixel.pixel.r} pixel_a=${pixel.pixel.a} provider_contract=${preflight.accepted} network=${preflight.network_needed} artifact_metadata=${artifact} board_score=${board.score} assets=${search.ids.len()}\n"
+}
+
+@derive(Copy, Eq, Show)
+pub enum MeshArtifactFormat { Obj, Gltf, Glb }
+pub struct ProviderArtifact {
+    pub request_id: str,
+    pub adapter_id: str,
+    pub asset_id: str,
+    pub format: MeshArtifactFormat,
+    pub bytes: u64,
+    pub vertices: u64,
+    pub triangles: u64,
+    pub retopology_done: bool,
+    pub uv_done: bool
+}
+// Verify bounded, typed metadata only. The host must independently decode and
+// inspect the actual mesh, provenance, format, material/UV topology and file hash.
+pub fn lane_artifact_metadata_valid(p:ProviderSpec,a:ProviderArtifact) -> bool {
+    if !token_ok(p.request_id) || !token_ok(p.adapter_id) || a.request_id!=p.request_id || a.adapter_id!=p.adapter_id || !token_ok(a.asset_id) { return false }
+    if a.bytes==0 || a.bytes>1073741824 || a.vertices<3 || a.vertices>10000000 || a.triangles==0 || a.triangles>20000000 { return false }
+    if p.retopology && !a.retopology_done { return false }
+    if p.unwrap_uv && !a.uv_done { return false }
+    true
+}

@@ -10,23 +10,28 @@ pub fn Vec3.dot(a: Vec3, b: Vec3) -> i64 { a.x * b.x + a.y * b.y + a.z * b.z }
 @derive(Copy, Eq, Show)
 pub struct Rgba { r: u64, g: u64, b: u64, a: u64 }
 
-pub fn Rgba.over(top: Rgba, bottom: Rgba) -> Rgba {
-    let a = if top.a > 255 { 255 } else { top.a }
-    let inv = 255 - a
-    Rgba { r: (top.r * a + bottom.r * inv) / 255, g: (top.g * a + bottom.g * inv) / 255, b: (top.b * a + bottom.b * inv) / 255, a: a + (bottom.a * inv) / 255 }
+// Straight-alpha source-over delegates to the checked paint lane. Invalid
+// channels/coverage return None rather than silently clamping or wrapping.
+pub fn Rgba.over(top: Rgba, bottom: Rgba) -> Option<Rgba> {
+    composite([
+        PaintLayer{name:"bottom",color:bottom,opacity:255,visible:true,masked:false},
+        PaintLayer{name:"top",color:top,opacity:255,visible:true,masked:false}
+    ])
 }
 
 pub struct PaintLayer { name: str, color: Rgba, opacity: u64, visible: bool, masked: bool }
 
-pub fn composite(layers: Vec<PaintLayer>) -> Rgba {
-    let out = Rgba { r: 0, g: 0, b: 0, a: 0 }
+pub fn composite(layers: Vec<PaintLayer>) -> Option<Rgba> {
+    let controls: Vec<LanePaint> = []
     for layer in layers {
-        if layer.visible && !layer.masked {
-            let alpha = layer.color.a * layer.opacity / 255
-            out = Rgba { r: layer.color.r, g: layer.color.g, b: layer.color.b, a: alpha }.over(out)
-        }
+        controls.push(LanePaint{
+            pixel:LanePixel{r:layer.color.r,g:layer.color.g,b:layer.color.b,a:layer.color.a},
+            opacity:layer.opacity,mask:if layer.masked {0} else {255},visible:layer.visible
+        })
     }
-    out
+    let result=lane_composite(controls)
+    if !result.accepted { return .None }
+    .Some(Rgba{r:result.pixel.r,g:result.pixel.g,b:result.pixel.b,a:result.pixel.a})
 }
 
 pub struct Mesh { name: str, vertices: Vec<Vec3>, faces: Vec<u64> }
@@ -131,16 +136,19 @@ pub fn banner() -> str {
     let dot = origin.dot(Vec3 { x: 1, y: 0, z: 0 })
     let mesh = cube("Cube", 1000).translated(origin)
     let obj_bytes = mesh.to_obj().len()
+    let clear = Rgba{r:0,g:0,b:0,a:0}
+    let overlay = Rgba{r:255,g:0,b:0,a:128}.over(clear)
+    let overlay_ok = match overlay { .Some(c) => {c.r==255 && c.a==128}, .None => {false} }
     let layers: Vec<PaintLayer> = [PaintLayer { name: "base", color: Rgba { r: 255, g: 0, b: 0, a: 255 }, opacity: 255, visible: true, masked: false }]
-    let color = composite(layers)
+    let color = match composite(layers) { .Some(c) => {c}, .None => {Rgba{r:0,g:0,b:0,a:0}} }
     let steps = plan_agent("demo")
     let request = GenerationRequest { prompt: "demo", provider: .Local, image_count: 0, retopologize: true, unwrap_uv: true }
     let board: Vec<MoodboardItem> = [MoodboardItem { title: "demo", tags: ["green"], weight: 1 }]
     let assets: Vec<Asset> = [Asset { name: "pine", tags: ["green"] }]
-    "sanguine-3d scene=${scene.name} objects=${scene.visible_count()} triangles=${scene.triangle_count()} dot=${dot} obj_bytes=${obj_bytes} paint_a=${color.a} agent_steps=${steps.len()} approved=${approved_steps(steps)} generation_valid=${request.valid()} mood=${moodboard_score(board, "green")} assets=${search_assets(assets, "green").len()} ai_tools=${ai_tool_count()} approval_tools=${ai_tools_requiring_approval()} mesh_tools=${ai_tools_in(.Mesh).len()} search_hits=${ai_tool_search("mesh").len()} rollback_tools=${ai_tools_with_rollback()}\n"
+    "sanguine-3d scene=${scene.name} objects=${scene.visible_count()} triangles=${scene.triangle_count()} dot=${dot} obj_bytes=${obj_bytes} paint_a=${color.a} paint_source_over=${overlay_ok} agent_steps=${steps.len()} approved=${approved_steps(steps)} generation_valid=${request.valid()} mood=${moodboard_score(board, "green")} assets=${search_assets(assets, "green").len()} ai_tools=${ai_tool_count()} approval_tools=${ai_tools_requiring_approval()} mesh_tools=${ai_tools_in(.Mesh).len()} search_hits=${ai_tool_search("mesh").len()} rollback_tools=${ai_tools_with_rollback()}\n"
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(banner())? }
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(banner())?; std.sys.Stdio.write_out(lane_demo_banner())? }
 
 test "vec3 math" {
     let a = Vec3 { x: 1, y: 2, z: 3 }
@@ -159,7 +167,7 @@ test "cube mesh and obj export" {
 
 test "paint layers composite" {
     let layers: Vec<PaintLayer> = [PaintLayer { name: "base", color: Rgba { r: 255, g: 0, b: 0, a: 255 }, opacity: 255, visible: true, masked: false }, PaintLayer { name: "wash", color: Rgba { r: 0, g: 0, b: 255, a: 128 }, opacity: 255, visible: true, masked: false }]
-    let color = composite(layers)
+    let color = match composite(layers) { .Some(c) => {c}, .None => {assert false; Rgba{r:0,g:0,b:0,a:0}} }
     assert color.b > 100
     assert color.r > 100
     assert color.a == 255

@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+
+priv fn lane_fixture() -> LaneState {
+    LaneState {revision:0,layers:[LayerControl{id:"base",opacity:255,visible:true},LayerControl{id:"wash",opacity:128,visible:true}],space:.Layers,receipts:[]}
+}
+priv fn lane_cmd(intent: str,revision:u64,t:LaneTool,target:str,value:u64) -> LaneCommand {
+    LaneCommand{intent:intent.clone(),principal:"artist",revision:revision,tool:t,target:target.clone(),value:value}
+}
+priv fn preview_receipt(s:LaneState,c:LaneCommand) -> LaneReceipt {
+    let p = lane_preview(s,c,"artist",.Editor)
+    assert p.accepted
+    match p.receipt { .Some(r) => {r.clone()}, .None => {assert false; LaneReceipt{command:c.clone(),before:0,after:0,result_revision:0}} }
+}
+test "agent preview does not mutate and exact commit advances once" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintOpacity,"wash",200)
+    let p=preview_receipt(s,c)
+    assert p.before==128 && p.after==200 && p.result_revision==1
+    assert s.revision==0 && s.layers[1].opacity==128 && s.receipts.len()==0
+    let r=lane_commit(move s,c,"artist",.Editor,p)
+    assert r.decision.accepted && !r.decision.replayed
+    assert r.state.layers[1].opacity==200 && r.state.layers[0].opacity==255 && r.state.revision==1 && r.state.receipts.len()==1
+}
+test "agent viewer and forged author reject before preview" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintOpacity,"base",9)
+    assert !lane_preview(s,c,"artist",.Viewer).accepted
+    assert !lane_preview(s,c,"other",.Editor).accepted
+    assert !lane_preview(s,lane_cmd("bad/id",0,.PaintOpacity,"base",9),"artist",.Editor).accepted
+}
+test "agent changed preview rejected atomically" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintOpacity,"wash",120)
+    let p=preview_receipt(s,c)
+    p.after=121
+    let r=lane_commit(move s,c,"artist",.Editor,p)
+    assert !r.decision.accepted && r.state.revision==0 && r.state.layers[1].opacity==128
+}
+test "agent changed target with prior preview rejects" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintOpacity,"wash",120)
+    let p=preview_receipt(s,c)
+    let different=lane_cmd("p1",0,.PaintOpacity,"base",120)
+    let r=lane_commit(move s,different,"artist",.Editor,p)
+    assert !r.decision.accepted && r.state.revision==0 && r.state.layers[0].opacity==255
+}
+test "agent stale and duplicate intents reject or replay exactly" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintOpacity,"wash",120)
+    let p=preview_receipt(s,c)
+    let first=lane_commit(move s,c,"artist",.Editor,p)
+    let replay=lane_commit(move first.state,c,"artist",.Editor,p)
+    assert replay.decision.accepted && replay.decision.replayed && replay.state.revision==1
+    assert !lane_preview(replay.state,lane_cmd("p1",0,.PaintOpacity,"wash",121),"artist",.Editor).accepted
+    assert !lane_preview(replay.state,lane_cmd("p2",0,.PaintVisibility,"wash",0),"artist",.Editor).accepted
+}
+test "agent typed ranges and unknown target reject" {
+    let s=lane_fixture()
+    assert !lane_preview(s,lane_cmd("p1",0,.PaintOpacity,"base",256),"artist",.Editor).accepted
+    assert !lane_preview(s,lane_cmd("p2",0,.PaintVisibility,"base",2),"artist",.Editor).accepted
+    assert !lane_preview(s,lane_cmd("p3",0,.EditorSpace,"workspace",4),"artist",.Editor).accepted
+    assert !lane_preview(s,lane_cmd("p4",0,.PaintOpacity,"absent",1),"artist",.Editor).accepted
+    assert !lane_preview(s,lane_cmd("p5",0,.PaintOpacity,"base",255),"artist",.Editor).accepted
+    assert !lane_preview(s,lane_cmd("p6",std.u64.MAX,.PaintOpacity,"base",0),"artist",.Editor).accepted
+}
+test "agent duplicate layer and corrupt revision refuse" {
+    let s=lane_fixture()
+    s.layers.push(LayerControl{id:"base",opacity:0,visible:true})
+    assert !lane_preview(s,lane_cmd("p1",0,.PaintOpacity,"base",2),"artist",.Editor).accepted
+    let t=lane_fixture()
+    t.revision=1
+    assert !lane_preview(t,lane_cmd("p2",1,.PaintOpacity,"base",2),"artist",.Editor).accepted
+}
+test "agent rollback records inverse and cannot double apply" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintVisibility,"base",0)
+    let p=preview_receipt(s,c)
+    let first=lane_commit(move s,c,"artist",.Editor,p)
+    assert !first.state.layers[0].visible
+    let u=lane_cmd("undo1",1,.Rollback,"p1",0)
+    let undo=preview_receipt(first.state,u)
+    assert undo.before==0 && undo.after==1
+    let result=lane_commit(move first.state,u,"artist",.Editor,undo)
+    assert result.decision.accepted && result.state.layers[0].visible && result.state.revision==2
+    assert !lane_preview(result.state,lane_cmd("undo2",2,.Rollback,"p1",0),"artist",.Editor).accepted
+    let replay=lane_commit(move result.state,u,"artist",.Editor,undo)
+    assert replay.decision.replayed && replay.state.revision==2
+}
+test "editor space exact typed routing" {
+    let s=lane_fixture()
+    let c=lane_cmd("space",0,.EditorSpace,"workspace",3)
+    let p=preview_receipt(s,c)
+    let r=lane_commit(move s,c,"artist",.Editor,p)
+    assert r.state.space==.Chat && r.state.layers.len()==2
+}
+priv fn paint(r:u64,g:u64,b:u64,a:u64,opacity:u64,mask:u64,visible:bool)->LanePaint {
+    LanePaint{pixel:LanePixel{r:r,g:g,b:b,a:a},opacity:opacity,mask:mask,visible:visible}
+}
+test "paint half-transparent over zero preserves straight color" {
+    let x=lane_composite([paint(255,0,0,128,255,255,true)])
+    assert x.accepted && x.pixel==LanePixel{r:255,g:0,b:0,a:128}
+}
+test "paint source over opaque base exact" {
+    let x=lane_composite([paint(255,0,0,255,255,255,true),paint(0,0,255,128,255,255,true)])
+    assert x.pixel==LanePixel{r:127,g:0,b:128,a:255}
+}
+test "paint alpha twice and straight contribution" {
+    let x=lane_composite([paint(255,0,0,128,255,255,true),paint(0,0,255,128,255,255,true)])
+    assert x.pixel==LanePixel{r:85,g:0,b:170,a:192}
+}
+test "paint invisible and masked layer leave lower color exact" {
+    let x=lane_composite([paint(99,88,77,255,255,255,true),paint(255,0,0,255,255,255,false),paint(0,0,255,255,255,0,true)])
+    assert x.pixel==LanePixel{r:99,g:88,b:77,a:255}
+    let y=lane_composite([paint(10,20,30,255,128,128,true)])
+    assert y.pixel==LanePixel{r:10,g:20,b:30,a:64}
+}
+test "paint malformed channels refuse including hidden layers and empty is clear" {
+    assert !lane_composite([paint(std.u64.MAX,0,0,0,255,255,false)]).accepted
+    assert !lane_composite([paint(0,0,0,255,256,255,true)]).accepted
+    assert !lane_composite([paint(0,0,0,255,255,256,true)]).accepted
+    assert lane_composite([]).pixel==LanePixel{r:0,g:0,b:0,a:0}
+}
+priv fn gen_local()->ProviderSpec {
+    ProviderSpec{request_id:"job1",mode:.TextToMesh,provider:.Local,adapter_id:"local-demo",prompt:"model a chair",image_ids:[],credential_alias:"",max_cost_cents:0,retopology:true,unwrap_uv:true}
+}
+priv fn grant(p:ProviderSpec,allow:bool,cost:u64)->ProviderGrant {ProviderGrant{exact_request:p.clone(),allow_network:allow,approved_cost_cents:cost}}
+test "provider local is offline and costs zero" {
+    let p=gen_local()
+    let r=lane_provider_preflight(p,grant(p,false,0))
+    assert r.accepted && !r.network_needed
+    p.credential_alias="secret"
+    assert !lane_provider_preflight(p,grant(p,false,0)).accepted
+}
+test "provider image mode exact count unique input asset identities" {
+    let p=gen_local()
+    p.mode=.ImageToMesh
+    assert !lane_provider_preflight(p,grant(p,false,0)).accepted
+    p.image_ids=["asset-1"]
+    assert lane_provider_preflight(p,grant(p,false,0)).accepted
+    p.image_ids.push("asset-1")
+    assert !lane_provider_preflight(p,grant(p,false,0)).accepted
+    p.image_ids=["https://example.com/image"]
+    assert !lane_provider_preflight(p,grant(p,false,0)).accepted
+}
+test "provider exact approval binds prompt and all parameters" {
+    let p=gen_local()
+    p.provider=.Byok
+    p.credential_alias="vault-entry-1"
+    p.max_cost_cents=5
+    let g=grant(p,true,5)
+    assert lane_provider_preflight(p,g).accepted
+    assert !lane_provider_preflight(p,grant(p,false,5)).accepted
+    assert !lane_provider_preflight(p,grant(p,true,4)).accepted
+    p.prompt="different"
+    assert !lane_provider_preflight(p,g).accepted
+}
+test "provider hosted cannot carry user credential and BYOK cannot omit alias" {
+    let p=gen_local()
+    p.provider=.Hosted
+    p.credential_alias="key"
+    assert !lane_provider_preflight(p,grant(p,true,0)).accepted
+    p.provider=.Byok
+    p.credential_alias=""
+    assert !lane_provider_preflight(p,grant(p,true,0)).accepted
+}
+test "moodboard deduplicates repeated tags and bounds weights" {
+    let x=lane_board_score([BoardReference{asset_id:"ref-a",tags:["blue","blue"],weight:3},BoardReference{asset_id:"ref-b",tags:["blue"],weight:7}],"blue")
+    assert x.accepted && x.score==10
+    assert !lane_board_score([BoardReference{asset_id:"ref-a",tags:["blue"],weight:std.u64.MAX}],"blue").accepted
+    assert !lane_board_score([BoardReference{asset_id:"ref-a",tags:["blue"],weight:3},BoardReference{asset_id:"ref-a",tags:["blue"],weight:3}],"blue").accepted
+}
+test "asset search deduplicated tags, scoped eligibility and duplicate IDs fail" {
+    let x=lane_asset_search([LaneAsset{id:"a",tags:["blue","blue"],eligible:true},LaneAsset{id:"b",tags:["blue"],eligible:false},LaneAsset{id:"c",tags:["green"],eligible:true}],"blue")
+    assert x.accepted && x.ids.len()==1 && x.ids[0]=="a"
+    assert !lane_asset_search([LaneAsset{id:"a",tags:["blue"],eligible:true},LaneAsset{id:"a",tags:["green"],eligible:true}],"blue").accepted
+}
+test "agent invalid prior receipt cannot introduce invalid rollback value" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintOpacity,"wash",120)
+    let p=preview_receipt(s,c)
+    let first=lane_commit(move s,c,"artist",.Editor,p)
+    first.state.receipts[0].before=std.u64.MAX
+    assert !lane_preview(first.state,lane_cmd("undo",1,.Rollback,"p1",0),"artist",.Editor).accepted
+}
+test "agent late replay remains no-op across another committed operation" {
+    let s=lane_fixture()
+    let c=lane_cmd("p1",0,.PaintOpacity,"wash",120)
+    let p=preview_receipt(s,c)
+    let first=lane_commit(move s,c,"artist",.Editor,p)
+    let x=lane_cmd("p2",1,.PaintVisibility,"wash",0)
+    let px=preview_receipt(first.state,x)
+    let second=lane_commit(move first.state,x,"artist",.Editor,px)
+    assert !lane_preview(second.state,lane_cmd("undo",2,.Rollback,"p1",0),"artist",.Editor).accepted
+    let replay=lane_commit(move second.state,c,"artist",.Editor,p)
+    assert replay.decision.replayed && replay.state.revision==2 && !replay.state.layers[1].visible
+}
+test "paint 256 alpha values exact straight RGB over transparent background" {
+    for a in 0u64..256u64 {
+        let x=lane_composite([paint(123,43,231,a,255,255,true)])
+        assert x.accepted && x.pixel.a==a
+        if a>0 { assert x.pixel.r==123 && x.pixel.g==43 && x.pixel.b==231 }
+        else { assert x.pixel.r==0 && x.pixel.g==0 && x.pixel.b==0 }
+    }
+}
+test "paint 256 alpha values preserve bounded output over opaque base" {
+    for a in 0u64..256u64 {
+        let x=lane_composite([paint(255,0,0,255,255,255,true),paint(0,0,255,a,255,255,true)])
+        assert x.accepted && x.pixel.a==255 && x.pixel.r==255-a && x.pixel.b==a
+    }
+}
+test "provider blank prompt and changed image list deny" {
+    let p=gen_local()
+    p.prompt="   "
+    assert !lane_provider_preflight(p,grant(p,false,0)).accepted
+    p.prompt="image"
+    p.mode=.ImageToMesh
+    p.image_ids=["input-one"]
+    let g=grant(p,false,0)
+    p.image_ids=["input-two"]
+    assert !lane_provider_preflight(p,g).accepted
+}
+test "existing scene paint API uses checked straight alpha path" {
+    let o=Rgba{r:255,g:0,b:0,a:128}.over(Rgba{r:0,g:0,b:0,a:0})
+    match o { .Some(c) => {assert c.r==255 && c.a==128}, .None => {assert false} }
+    let bad=Rgba{r:std.u64.MAX,g:0,b:0,a:128}.over(Rgba{r:0,g:0,b:0,a:0})
+    match bad { .Some(c) => {assert false}, .None => {} }
+}
+test "provider adapter identity binds approval and artifact" {
+    let p=gen_local()
+    let g=grant(p,false,0)
+    p.adapter_id="other"
+    assert !lane_provider_preflight(p,g).accepted
+    let a=ProviderArtifact{request_id:p.request_id.clone(),adapter_id:p.adapter_id.clone(),asset_id:"asset-1",format:.Glb,bytes:128,vertices:3,triangles:1,retopology_done:true,uv_done:true}
+    assert lane_artifact_metadata_valid(p,a)
+    a.adapter_id="different"
+    assert !lane_artifact_metadata_valid(p,a)
+    a.adapter_id=p.adapter_id.clone()
+    a.uv_done=false
+    assert !lane_artifact_metadata_valid(p,a)
+    a.uv_done=true
+    a.bytes=std.u64.MAX
+    assert !lane_artifact_metadata_valid(p,a)
+}

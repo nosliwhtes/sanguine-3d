@@ -1,0 +1,334 @@
+namespace sanguine3d
+
+@derive(Copy, Eq, Show)
+pub struct Vec3 { x: i64, y: i64, z: i64 }
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3.scale(a: Vec3, n: i64) -> Vec3 { Vec3 { x: a.x * n, y: a.y * n, z: a.z * n } }
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> i64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@derive(Copy, Eq, Show)
+pub struct Rgba { r: u64, g: u64, b: u64, a: u64 }
+
+pub fn Rgba.over(top: Rgba, bottom: Rgba) -> Rgba {
+    let a = if top.a > 255 { 255 } else { top.a }
+    let inv = 255 - a
+    Rgba { r: (top.r * a + bottom.r * inv) / 255, g: (top.g * a + bottom.g * inv) / 255, b: (top.b * a + bottom.b * inv) / 255, a: a + (bottom.a * inv) / 255 }
+}
+
+pub struct PaintLayer { name: str, color: Rgba, opacity: u64, visible: bool, masked: bool }
+
+pub fn composite(layers: Vec<PaintLayer>) -> Rgba {
+    let out = Rgba { r: 0, g: 0, b: 0, a: 0 }
+    for layer in layers {
+        if layer.visible && !layer.masked {
+            let alpha = layer.color.a * layer.opacity / 255
+            out = Rgba { r: layer.color.r, g: layer.color.g, b: layer.color.b, a: alpha }.over(out)
+        }
+    }
+    out
+}
+
+pub struct Mesh { name: str, vertices: Vec<Vec3>, faces: Vec<u64> }
+
+pub fn cube(name: str, size: i64) -> Mesh {
+    let s = size
+    let vertices: Vec<Vec3> = [Vec3 { x: -s, y: -s, z: -s }, Vec3 { x: s, y: -s, z: -s }, Vec3 { x: s, y: s, z: -s }, Vec3 { x: -s, y: s, z: -s }, Vec3 { x: -s, y: -s, z: s }, Vec3 { x: s, y: -s, z: s }, Vec3 { x: s, y: s, z: s }, Vec3 { x: -s, y: s, z: s }]
+    let faces: Vec<u64> = [0u64, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3, 3, 7, 4, 3, 4, 0]
+    Mesh { name: name.clone(), vertices: vertices, faces: faces }
+}
+
+pub fn Mesh.triangle_count(mesh: Mesh) -> u64 { mesh.faces.len() / 3 }
+
+pub fn Mesh.translated(mesh: Mesh, offset: Vec3) -> Mesh {
+    let vertices = Vec.new<Vec3>()
+    for vertex in mesh.vertices { vertices.push(vertex.add(offset)) }
+    Mesh { name: mesh.name.clone(), vertices: vertices, faces: mesh.faces.clone() }
+}
+
+pub fn Mesh.to_obj(mesh: Mesh) -> str {
+    let out = "o ${mesh.name}\n"
+    for vertex in mesh.vertices { out.push("v ${vertex.x} ${vertex.y} ${vertex.z}\n") }
+    let i: u64 = 0
+    while i + 2 < mesh.faces.len() {
+        let a = mesh.faces[i] + 1
+        let b = mesh.faces[i + 1] + 1
+        let c = mesh.faces[i + 2] + 1
+        out.push("f ${a} ${b} ${c}\n")
+        i += 3
+    }
+    out
+}
+
+pub struct SceneObject { name: str, mesh: Mesh, location: Vec3, visible: bool }
+pub struct Scene { name: str, objects: Vec<SceneObject>, frame: u64 }
+
+pub fn Scene.add_object(mut scene: Scene, move object: SceneObject) { scene.objects.push(move object) }
+
+pub fn Scene.visible_count(scene: Scene) -> u64 {
+    let count = 0
+    for object in scene.objects { if object.visible { count += 1 } }
+    count
+}
+
+pub fn Scene.triangle_count(scene: Scene) -> u64 {
+    let count = 0
+    for object in scene.objects { if object.visible { count += object.mesh.triangle_count() } }
+    count
+}
+
+@derive(Copy, Eq, Show)
+pub enum AgentAction { Model, Paint, Material, Uv, GenerateMesh, SearchAssets, Render }
+
+pub struct AgentStep { action: AgentAction, prompt: str, approved: bool }
+
+pub fn plan_agent(prompt: str) -> Vec<AgentStep> {
+    let steps = Vec.new<AgentStep>()
+    steps.push(AgentStep { action: .Model, prompt: prompt.clone(), approved: false })
+    steps.push(AgentStep { action: .Material, prompt: prompt.clone(), approved: false })
+    steps.push(AgentStep { action: .Uv, prompt: prompt.clone(), approved: false })
+    steps.push(AgentStep { action: .Render, prompt: prompt.clone(), approved: false })
+    steps
+}
+
+pub fn approved_steps(steps: Vec<AgentStep>) -> u64 {
+    let count = 0
+    for step in steps { if step.approved { count += 1 } }
+    count
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProviderKind { Hosted, BringYourOwnKey, Local }
+
+pub struct GenerationRequest { prompt: str, provider: ProviderKind, image_count: u64, retopologize: bool, unwrap_uv: bool }
+pub fn GenerationRequest.valid(request: GenerationRequest) -> bool { request.prompt.len() > 0 && request.image_count <= 16 }
+
+pub struct MoodboardItem { title: str, tags: Vec<str>, weight: u64 }
+
+pub fn moodboard_score(items: Vec<MoodboardItem>, wanted: str) -> u64 {
+    let score = 0
+    for item in items { for tag in item.tags { if tag == wanted { score += item.weight } } }
+    score
+}
+
+pub struct Asset { name: str, tags: Vec<str> }
+
+pub fn search_assets(assets: Vec<Asset>, wanted: str) -> Vec<str> {
+    let hits = Vec.new<str>()
+    for asset in assets { for tag in asset.tags { if tag == wanted { hits.push(asset.name.clone()) } } }
+    hits
+}
+
+pub fn demo_scene() -> Scene {
+    let scene = Scene { name: "Sanguine 3D Demo", objects: Vec.new<SceneObject>(), frame: 1 }
+    scene.add_object(move SceneObject { name: "Cube", mesh: cube("Cube", 1000), location: Vec3 { x: 0, y: 0, z: 0 }, visible: true })
+    scene
+}
+
+pub fn banner() -> str {
+    let scene = demo_scene()
+    let origin = Vec3 { x: 1, y: 2, z: 3 }.add(Vec3 { x: 4, y: 5, z: 6 }).scale(1)
+    let dot = origin.dot(Vec3 { x: 1, y: 0, z: 0 })
+    let mesh = cube("Cube", 1000).translated(origin)
+    let obj_bytes = mesh.to_obj().len()
+    let layers: Vec<PaintLayer> = [PaintLayer { name: "base", color: Rgba { r: 255, g: 0, b: 0, a: 255 }, opacity: 255, visible: true, masked: false }]
+    let color = composite(layers)
+    let steps = plan_agent("demo")
+    let request = GenerationRequest { prompt: "demo", provider: .Local, image_count: 0, retopologize: true, unwrap_uv: true }
+    let board: Vec<MoodboardItem> = [MoodboardItem { title: "demo", tags: ["green"], weight: 1 }]
+    let assets: Vec<Asset> = [Asset { name: "pine", tags: ["green"] }]
+    "sanguine-3d scene=${scene.name} objects=${scene.visible_count()} triangles=${scene.triangle_count()} dot=${dot} obj_bytes=${obj_bytes} paint_a=${color.a} agent_steps=${steps.len()} approved=${approved_steps(steps)} generation_valid=${request.valid()} mood=${moodboard_score(board, "green")} assets=${search_assets(assets, "green").len()} ai_tools=${ai_tool_count()} approval_tools=${ai_tools_requiring_approval()} mesh_tools=${ai_tools_in(.Mesh).len()} search_hits=${ai_tool_search("mesh").len()} rollback_tools=${ai_tools_with_rollback()}\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(banner())? }
+
+test "vec3 math" {
+    let a = Vec3 { x: 1, y: 2, z: 3 }
+    let b = Vec3 { x: 4, y: 5, z: 6 }
+    assert a.add(b) == Vec3 { x: 5, y: 7, z: 9 }
+    assert a.dot(b) == 32
+    assert a.scale(2) == Vec3 { x: 2, y: 4, z: 6 }
+}
+
+test "cube mesh and obj export" {
+    let mesh = cube("Cube", 1000)
+    assert mesh.vertices.len() == 8
+    assert mesh.triangle_count() == 12
+    assert mesh.to_obj().contains("f 1 2 3")
+}
+
+test "paint layers composite" {
+    let layers: Vec<PaintLayer> = [PaintLayer { name: "base", color: Rgba { r: 255, g: 0, b: 0, a: 255 }, opacity: 255, visible: true, masked: false }, PaintLayer { name: "wash", color: Rgba { r: 0, g: 0, b: 255, a: 128 }, opacity: 255, visible: true, masked: false }]
+    let color = composite(layers)
+    assert color.b > 100
+    assert color.r > 100
+    assert color.a == 255
+}
+
+test "agent plan requires approval" {
+    let steps = plan_agent("model a chair")
+    assert steps.len() == 4
+    assert approved_steps(steps) == 0
+}
+
+test "generation request validation" {
+    let request = GenerationRequest { prompt: "a low poly tree", provider: .BringYourOwnKey, image_count: 1, retopologize: true, unwrap_uv: true }
+    assert request.valid()
+}
+
+test "moodboard and asset search" {
+    let board: Vec<MoodboardItem> = [MoodboardItem { title: "forest", tags: ["green", "outdoor"], weight: 3 }, MoodboardItem { title: "studio", tags: ["indoor"], weight: 2 }]
+    assert moodboard_score(board, "green") == 3
+    let assets: Vec<Asset> = [Asset { name: "pine", tags: ["green", "tree"] }, Asset { name: "chair", tags: ["indoor"] }]
+    assert search_assets(assets, "green").len() == 1
+}
+
+test "demo scene" {
+    let scene = demo_scene()
+    assert scene.visible_count() == 1
+    assert scene.triangle_count() == 12
+    assert banner().contains("triangles=12")
+}
+
+@derive(Copy, Eq, Show)
+pub enum ToolCategory {
+    Scene,
+    Object,
+    Mesh,
+    Sculpt,
+    Curve,
+    Surface,
+    Metaball,
+    Text,
+    GreasePencil,
+    Armature,
+    Lattice,
+    Empty,
+    Light,
+    Camera,
+    Speaker,
+    Material,
+    ShaderNodes,
+    GeometryNodes,
+    TexturePaint,
+    VertexPaint,
+    WeightPaint,
+    Uv,
+    Animation,
+    Rigging,
+    Constraints,
+    Physics,
+    Particles,
+    Hair,
+    Simulation,
+    Rendering,
+    Compositing,
+    Sequencer,
+    Tracking,
+    Scripting,
+    ImportExport,
+    Generation,
+    Moodboard,
+    AssetSearch,
+    Collaboration,
+    Automation,
+}
+
+pub struct AiTool {
+    name: str,
+    category: ToolCategory,
+    description: str,
+    mutates_scene: bool,
+    needs_approval: bool,
+    supports_dry_run: bool,
+    supports_rollback: bool,
+}
+
+pub fn ai_tool_catalog() -> Vec<AiTool> {
+    let tools = Vec.new<AiTool>()
+    tools.push(AiTool { name: "scene.create", category: .Scene, description: "Create scenes, collections, view layers, world settings", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "scene.inspect", category: .Scene, description: "Inspect hierarchy, selection, transforms, bounds, dependencies", mutates_scene: false, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "object.transform", category: .Object, description: "Move, rotate, scale, duplicate, parent, instance, mirror, array", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "mesh.edit", category: .Mesh, description: "Extrude, inset, bevel, loop cut, knife, bridge, fill, merge, split, dissolve, retopologize", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "mesh.repair", category: .Mesh, description: "Fix normals, manifold errors, degenerate faces, loose geometry, scale, origin", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "sculpt.brush", category: .Sculpt, description: "Sculpt, remesh, dyntopo, multires, masks, face sets, pose brush", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "curve.edit", category: .Curve, description: "Create and edit Bezier, NURBS, paths, bevels, tapers, text on curve", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "surface.edit", category: .Surface, description: "Create and edit NURBS surfaces and control cages", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "metaball.edit", category: .Metaball, description: "Create and tune metaball families, resolution, thresholds", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "text.edit", category: .Text, description: "Create text objects, fonts, layout, extrusion, conversion to mesh", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "grease_pencil.draw", category: .GreasePencil, description: "Draw strokes, layers, materials, onion skin, animation", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "armature.edit", category: .Armature, description: "Create bones, IK, FK, pole targets, custom shapes, bone collections", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "lattice.edit", category: .Lattice, description: "Create lattices and deform objects through lattice cages", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "empty.create", category: .Empty, description: "Create empties, image empties, reference rigs, controllers", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "light.rig", category: .Light, description: "Place lights, HDRI, gobos, light linking, exposure, color temperature", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "camera.rig", category: .Camera, description: "Place cameras, focal length, depth of field, tracking, multi-view rigs", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "speaker.place", category: .Speaker, description: "Place speakers, attenuation, doppler, audio strips", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "material.build", category: .Material, description: "Build PBR, procedural, glass, metal, skin, cloth, emissive materials", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "shader_nodes.edit", category: .ShaderNodes, description: "Create and wire shader node graphs with previews", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "geometry_nodes.edit", category: .GeometryNodes, description: "Create and wire geometry node graphs, instances, fields, simulations", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "texture_paint.layers", category: .TexturePaint, description: "Paint layered textures, masks, decals, UDIM, bake, export", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "vertex_paint.edit", category: .VertexPaint, description: "Paint vertex colors, blur, dirty vertex colors, masks", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "weight_paint.edit", category: .WeightPaint, description: "Paint weights, normalize, mirror, clean, gradient weights", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "uv.unwrap", category: .Uv, description: "Mark seams, unwrap, pack islands, UDIM, texel density, UV sculpt", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "animation.keyframe", category: .Animation, description: "Keyframe transforms, shape keys, materials, cameras, lights, custom properties", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "animation.graph", category: .Animation, description: "Edit graph curves, drivers, NLA strips, actions, markers, retiming", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "rigging.solve", category: .Rigging, description: "Auto-rig, weight solve, corrective shapes, facial rigs, control rigs", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "constraints.apply", category: .Constraints, description: "Apply object and bone constraints with influence animation", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "physics.setup", category: .Physics, description: "Rigid body, cloth, soft body, fluid, smoke, fire, collision, force fields", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "particles.setup", category: .Particles, description: "Emitter and hair particles, children, dynamics, grooming, instancing", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "hair.groom", category: .Hair, description: "Curve hair grooming, clumps, noise, braid, interpolation, shading", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "simulation.bake", category: .Simulation, description: "Bake simulations, caches, Alembic, USD, geometry caches", mutates_scene: true, needs_approval: true, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "render.setup", category: .Rendering, description: "Cycles, Eevee, Workbench, passes, denoising, color management, output", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "render.execute", category: .Rendering, description: "Render stills, animation, turntables, contact sheets, previews", mutates_scene: false, needs_approval: true, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "compositor.edit", category: .Compositing, description: "Build compositor graphs, color grade, keying, denoise, glare, masks", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "sequencer.edit", category: .Sequencer, description: "Edit video strips, audio, effects, transitions, subtitles, proxies", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "tracking.solve", category: .Tracking, description: "Camera tracking, object tracking, masking, stabilization, solve refinement", mutates_scene: true, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "scripting.run", category: .Scripting, description: "Run Blood scripts, macros, addons, batch operations in sandbox", mutates_scene: true, needs_approval: true, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "import_export.run", category: .ImportExport, description: "Import and export glTF, OBJ, FBX, USD, Alembic, STL, PLY, SVG, images, video", mutates_scene: true, needs_approval: true, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "generation.mesh", category: .Generation, description: "Text-to-3D, image-to-3D, multiview, retopology, UV, PBR generation", mutates_scene: true, needs_approval: true, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "generation.scene", category: .Generation, description: "Generate full scenes from prompts, moodboards, sketches, references", mutates_scene: true, needs_approval: true, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "moodboard.build", category: .Moodboard, description: "Build moodboards, extract palette, style, composition, materials, lighting", mutates_scene: false, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "assets.search", category: .AssetSearch, description: "Semantic asset search, duplicate detection, kitbash assembly", mutates_scene: false, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "collaboration.review", category: .Collaboration, description: "Comments, version compare, scene diff, approval, handoff packages", mutates_scene: false, needs_approval: false, supports_dry_run: true, supports_rollback: true })
+    tools.push(AiTool { name: "automation.batch", category: .Automation, description: "Batch variants, LODs, turntables, data-driven scenes, pipeline jobs", mutates_scene: true, needs_approval: true, supports_dry_run: true, supports_rollback: true })
+    tools
+}
+
+pub fn ai_tool_count() -> u64 { ai_tool_catalog().len() }
+
+pub fn ai_tools_in(category: ToolCategory) -> Vec<str> {
+    let names = Vec.new<str>()
+    for tool in ai_tool_catalog() {
+        if tool.category == category { names.push(tool.name.clone()) }
+    }
+    names
+}
+
+pub fn ai_tool_search(wanted: str) -> Vec<str> {
+    let names = Vec.new<str>()
+    for tool in ai_tool_catalog() {
+        if tool.name.contains(wanted) || tool.description.contains(wanted) { names.push(tool.name.clone()) }
+    }
+    names
+}
+
+pub fn ai_tools_requiring_approval() -> u64 {
+    let count = 0
+    for tool in ai_tool_catalog() { if tool.needs_approval { count += 1 } }
+    count
+}
+
+pub fn ai_tools_with_rollback() -> u64 {
+    let count = 0
+    for tool in ai_tool_catalog() { if tool.supports_rollback { count += 1 } }
+    count
+}
+
+test "ai tool catalog covers blender and more" {
+    assert ai_tool_count() >= 44
+    assert ai_tools_in(.Mesh).len() >= 2
+    assert ai_tools_in(.Generation).len() >= 2
+    assert ai_tool_search("retopologize").len() >= 1
+    assert ai_tools_requiring_approval() >= 5
+    assert ai_tools_with_rollback() == ai_tool_count()
+}

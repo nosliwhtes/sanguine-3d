@@ -1,0 +1,5 @@
+Package {
+    name: "sanguine3d"
+    version: "0.1.0"
+    entry: "sanguine3d.main"
+}

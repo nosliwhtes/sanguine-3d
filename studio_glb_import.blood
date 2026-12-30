@@ -37,7 +37,7 @@ pub fn studio_import_glb(b:std.bytes.Bytes)->Option<StudioImportedGlb> fails {st
     for i in 0..n {
         let u=import_float(b,base+n*24+i*8)
         let v=import_float(b,base+n*24+i*8+4)
-        if !std.f32.is_finite(v)||v<0.0||v>1.0{return .None}
+        if !std.f32.is_finite(u)||u<0.0||u>1.0||!std.f32.is_finite(v)||v<0.0||v>1.0{return .None}
         verts.push(StudioVertex{pos:import_v3(b,base+i*12),normal:import_v3(b,base+n*12+i*12),u:u,v:1.0f32-v})
     }
     for i in 0..cnt {indices.push(import_u32(b,base+n*32+i*4))}

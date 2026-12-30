@@ -30,6 +30,33 @@ test "studio GLB rejects malformed binary header, length, and invalid indices" {
         },.None=>{assert false}
     }
 }
+priv fn glb_import_uv_offset(b:std.bytes.Bytes,n:u64)->u64 {
+    let j=b.byte(12).to_u64()+256*b.byte(13).to_u64()+65536*b.byte(14).to_u64()+16777216*b.byte(15).to_u64()
+    28+j+n*24
+}
+priv fn glb_import_set_f32(mut b:std.bytes.Bytes,off:u64,x:f32) {
+    let bits=x.to_bits().to_u64()
+    b.set(off,(bits%256).to_u8()); b.set(off+1,((bits/256)%256).to_u8())
+    b.set(off+2,((bits/65536)%256).to_u8()); b.set(off+3,((bits/16777216)%256).to_u8())
+}
+test "studio GLB import directly validates UV u and v range and finiteness" {
+    match glb_import_fixture(255u64) {
+        .Some(b)=>{
+            match studio_import_glb(b)? {.Some(x)=>{assert x.mesh.verts.len()==72},.None=>{assert false}}
+            let uv=glb_import_uv_offset(b,72u64)
+            // Manifest equality fixes the JSON chunk only; in-range UV payload stays importable.
+            glb_import_set_f32(mut b,uv,1.0f32); assert studio_import_glb(b)? is .Some
+            glb_import_set_f32(mut b,uv+4,0.0f32); assert studio_import_glb(b)? is .Some
+            glb_import_set_f32(mut b,uv+4,1.0f32); assert studio_import_glb(b)? is .Some
+            for bad in [std.f32.NAN,std.f32.INFINITY,-std.f32.INFINITY,-0.0001f32,1.0001f32] {
+                glb_import_set_f32(mut b,uv,bad); assert studio_import_glb(b)? is .None
+                glb_import_set_f32(mut b,uv,0.25f32)
+                glb_import_set_f32(mut b,uv+4,bad); assert studio_import_glb(b)? is .None
+                glb_import_set_f32(mut b,uv+4,0.5f32)
+            }
+        },.None=>{assert false}
+    }
+}
 test "studio GLB rejects noncanonical semantics and layout" {
     match glb_import_fixture(255u64) {
         .Some(b)=>{

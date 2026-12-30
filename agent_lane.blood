@@ -251,6 +251,10 @@ pub fn lane_commit(move s: LaneState,c: LaneCommand,authenticated: str,role: Lan
 
 // Straight-alpha, integer channel compositor. Mask and opacity multiply coverage.
 // Bounded before multiplication; Q24 coverage accumulator avoids sub-0.5 glaze loss.
+// Intentionally byte-space signal math for the legacy compatible contract: it does
+// not decode sRGB or compute in linear light, and is not physical rendering. The
+// explicit linear-light path is studio_paint_linear_srgb in studio.blood; tests in
+// agent_lane_tests.blood pin both outputs and their deliberate difference.
 @derive(Copy, Eq, Show)
 pub struct LanePixel { pub r: u64, pub g: u64, pub b: u64, pub a: u64 }
 @derive(Copy)

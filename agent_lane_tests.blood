@@ -220,6 +220,16 @@ test "provider blank prompt and changed image list deny" {
     p.image_ids=["input-two"]
     assert !lane_provider_preflight(p,g).accepted
 }
+test "paint byte-space lane compositor stays distinct from linear-light studio path" {
+    let legacy_white=lane_composite([paint(0,0,0,255,255,255,true),paint(255,255,255,128,255,255,true)])
+    let linear_white=studio_paint_linear_srgb([paint(0,0,0,255,255,255,true),paint(255,255,255,128,255,255,true)])
+    assert legacy_white.accepted && legacy_white.pixel==LanePixel{r:128,g:128,b:128,a:255}
+    assert linear_white.accepted && linear_white.pixel==LanePixel{r:188,g:188,b:188,a:255}
+    let legacy_rb=lane_composite([paint(0,0,255,255,255,255,true),paint(255,0,0,128,255,255,true)])
+    let linear_rb=studio_paint_linear_srgb([paint(0,0,255,255,255,255,true),paint(255,0,0,128,255,255,true)])
+    assert legacy_rb.accepted && legacy_rb.pixel==LanePixel{r:128,g:0,b:127,a:255}
+    assert linear_rb.accepted && linear_rb.pixel==LanePixel{r:188,g:0,b:187,a:255}
+}
 test "existing scene paint API uses checked straight alpha path" {
     let o=Rgba{r:255,g:0,b:0,a:128}.over(Rgba{r:0,g:0,b:0,a:0})
     match o { .Some(c) => {assert c.r==255 && c.a==128}, .None => {assert false} }

@@ -247,22 +247,35 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
             let raw=std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
             match studio_doc_import_envelope(raw) {
                 .Some(env)=>{
-                    // Validate the imported envelope against the actual scene
-                    // project carried in this binary: 147cd91 demo_scene has
-                    // exactly 1 object so every imported source index must be
-                    // 0; never silently substitute the demo nodes for sampling.
+                    // Embedded-project node-envelope preview, not a full scene
+                    // roundtrip: samples only the 147cd91 demo_scene geometry
+                    // carried in this binary (1 object, so source must be 0).
                     let scene=demo_scene()
                     for n in env.nodes { if n.source>=scene.objects.len() { std.sys.Stdio.write_err_bytes("Unsupported scene document source for embedded project\n")?; return 2u8 } }
                     let frame_pick=if env.clock.frames>12 { 12 } else { env.clock.frames-1 }
                     match studio_frame(scene,env.nodes,env.clock,frame_pick,StudioTiming.identity()) {
-                        .Some(f)=>{ std.sys.Stdio.write_out("doc nodes=${env.nodes.len()} clock=${env.clock.numerator}/${env.clock.denominator} frames=${env.clock.frames} frame=${frame_pick} frame_ns=${f.time_ns} triangles=${f.triangles}\n")? },
-                        .None=>{ std.sys.Stdio.write_err_bytes("Invalid scene document frame\n")?; return 2u8 }
+                        .Some(f)=>{ std.sys.Stdio.write_out("embedded-preview doc nodes=${env.nodes.len()} clock=${env.clock.numerator}/${env.clock.denominator} frames=${env.clock.frames} frame=${frame_pick} frame_ns=${f.time_ns} triangles=${f.triangles}\n")? },
+                        .None=>{ std.sys.Stdio.write_err_bytes("Invalid embedded-project scene document frame\n")?; return 2u8 }
                     }
-                },.None=>{ std.sys.Stdio.write_err_bytes("Invalid scene document\n")?; return 2u8 }
+                },.None=>{ std.sys.Stdio.write_err_bytes("Invalid embedded-project scene document\n")?; return 2u8 }
             }
             return 0u8
         }
-        if args.len()!=0 { std.sys.Stdio.write_err_bytes("Usage: sanguine3d [--studio-lathe-obj | --studio-lathe-glb | --studio-import-glb-obj | --studio-roundtrip-glb | --studio-doc-roundtrip] < input\n")?; return 2u8 }
+        if args.len()==1 && args[0]=="--studio-doc-envelope-roundtrip" {
+            let raw=std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
+            match studio_doc_import_envelope(raw) {
+                .Some(env)=>{
+                    match studio_doc_export(env.nodes,env.clock) {
+                        .Some(back)=>{
+                            if back!=raw { std.sys.Stdio.write_err_bytes("Scene document envelope bytes changed on roundtrip\n")?; return 2u8 }
+                            std.sys.Stdio.write_out(back)?
+                        },.None=>{ std.sys.Stdio.write_err_bytes("Scene document envelope failed export validation\n")?; return 2u8 }
+                    }
+                },.None=>{ std.sys.Stdio.write_err_bytes("Invalid scene document envelope\n")?; return 2u8 }
+            }
+            return 0u8
+        }
+        if args.len()!=0 { std.sys.Stdio.write_err_bytes("Usage: sanguine3d [--studio-lathe-obj | --studio-lathe-glb | --studio-import-glb-obj | --studio-roundtrip-glb | --studio-doc-roundtrip | --studio-doc-envelope-roundtrip] < input\n")?; return 2u8 }
         std.sys.Stdio.write_out(banner())?; std.sys.Stdio.write_out(lane_demo_banner())?; std.sys.Stdio.write_out(studio_demo_banner())?; std.sys.Stdio.write_out(studio_geometry_banner())?; std.sys.Stdio.write_out(studio_qa_banner())?; std.sys.Stdio.write_out(studio_doc_banner())?; std.sys.Stdio.write_out(studio_doc_limits())?; return 0u8
     }
 }

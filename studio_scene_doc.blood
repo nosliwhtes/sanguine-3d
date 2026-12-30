@@ -40,13 +40,18 @@ pub fn studio_doc_export(nodes:Vec<StudioNode>, clock:StudioClock) -> Option<str
         if !doc_id_ok(n.id) || (n.parent!=std.u64.MAX && n.parent>=i) || n.keys.len()>1024 { return .None }
         for j in 0..i { if nodes[j].id==n.id { return .None } }
         let ks:Vec<StudioDocKey>=[]
-        for k in n.keys {
-            if !doc_key_ok(StudioDocKey{time_ns:k.time_ns,ox:k.offset.x,oy:k.offset.y,oz:k.offset.z,yaw:k.yaw,sx:k.scale.x,sy:k.scale.y,sz:k.scale.z}) { return .None }
-            ks.push(StudioDocKey{time_ns:k.time_ns,ox:k.offset.x,oy:k.offset.y,oz:k.offset.z,yaw:k.yaw,sx:k.scale.x,sy:k.scale.y,sz:k.scale.z})
+        let prior:u64=0
+        for k in 0..n.keys.len() {
+            let key=StudioDocKey{time_ns:n.keys[k].time_ns,ox:n.keys[k].offset.x,oy:n.keys[k].offset.y,oz:n.keys[k].offset.z,yaw:n.keys[k].yaw,sx:n.keys[k].scale.x,sy:n.keys[k].scale.y,sz:n.keys[k].scale.z}
+            if !doc_key_ok(key) || (k>0 && key.time_ns<=prior) { return .None }
+            prior=key.time_ns
+            ks.push(key)
         }
         out.push(StudioDocNode{id:n.id.clone(),source:n.source,parent:n.parent,visible:n.visible,keys:move ks})
     }
-    .Some(std.json.encode(StudioDoc{version:1,clock_num:clock.numerator,clock_den:clock.denominator,frames:clock.frames,nodes:move out}))
+    let encoded=std.json.encode(StudioDoc{version:1,clock_num:clock.numerator,clock_den:clock.denominator,frames:clock.frames,nodes:move out})
+    if encoded.len()>1048576 { return .None }
+    .Some(encoded)
 }
 // Import a versioned document back to a typed envelope (clock+nodes).
 // Rejects unknown version, oversized/cycle/depth violations, malformed

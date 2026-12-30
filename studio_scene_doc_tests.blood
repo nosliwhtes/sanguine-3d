@@ -79,3 +79,38 @@ test "studio doc same scene arbitrary frames" {
         }
     }
 }
+test "studio doc sampled frame equivalence" {
+    match studio_doc_export(doc_test_nodes(),doc_test_clock()) {
+        .Some(a)=>{ match studio_doc_import(a) {
+            .Some(n)=>{
+                let scene=demo_scene()
+                let fa=match studio_frame(scene,doc_test_nodes(),doc_test_clock(),12,StudioTiming.identity()) { .Some(f)=>f, .None=>{ assert false; studio_frame(scene,n,doc_test_clock(),12,StudioTiming.identity()).unwrap_or(StudioFrame{time_ns:0,source_ns:0,shutter:bloodshot.TimeMap.scaled(1.0).sample(std.time.Duration{ns:0},std.time.Duration{ns:0}),nodes:[],triangles:0}) } }
+                let fb=match studio_frame(scene,n,doc_test_clock(),12,StudioTiming.identity()) { .Some(f)=>f, .None=>{ assert false; fa } }
+                assert fa.time_ns==fb.time_ns && fa.triangles==fb.triangles && fa.nodes.len()==fb.nodes.len()
+                for i in 0..fa.nodes.len() {
+                    let x=fa.nodes[i]; let y=fb.nodes[i]
+                    assert x.id==y.id && x.source==y.source && x.visible==y.visible && x.triangles==y.triangles
+                    assert x.world.origin.x==y.world.origin.x && x.world.origin.y==y.world.origin.y && x.world.origin.z==y.world.origin.z
+                    assert x.world.x.x==y.world.x.x && x.world.x.y==y.world.x.y && x.world.x.z==y.world.x.z
+                    assert x.world.y.x==y.world.y.x && x.world.y.y==y.world.y.y && x.world.y.z==y.world.y.z
+                    assert x.world.z.x==y.world.z.x && x.world.z.y==y.world.z.y && x.world.z.z==y.world.z.z
+                }
+            }, .None=>{ assert false } } },
+        .None=>{ assert false }
+    }
+}
+test "studio doc export rejects non-increasing keys" {
+    let same:Vec<StudioNode>=[StudioNode{id:"a",source:0,parent:std.u64.MAX,visible:true,keys:[StudioKey{time_ns:1000,offset:bloodshot.v3(0.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)},StudioKey{time_ns:1000,offset:bloodshot.v3(1.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)}]}]
+    assert studio_doc_export(same,doc_test_clock()) is .None
+    let back:Vec<StudioNode>=[StudioNode{id:"a",source:0,parent:std.u64.MAX,visible:true,keys:[StudioKey{time_ns:2000,offset:bloodshot.v3(0.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)},StudioKey{time_ns:1000,offset:bloodshot.v3(1.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)}]}]
+    assert studio_doc_export(back,doc_test_clock()) is .None
+}
+test "studio doc export rejects oversize document" {
+    let many:Vec<StudioNode>=[]
+    for i in 0..16 {
+        let keys:Vec<StudioKey>=[]
+        for k in 0..1024 { keys.push(StudioKey{time_ns:k*1000000,offset:bloodshot.v3(999.5,999.5,999.5),yaw:999.5,scale:bloodshot.v3(999.5,999.5,999.5)}) }
+        many.push(StudioNode{id:"n${i}",source:0,parent:std.u64.MAX,visible:true,keys:move keys})
+    }
+    assert studio_doc_export(many,doc_test_clock()) is .None
+}

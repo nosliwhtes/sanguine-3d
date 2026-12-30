@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+@derive(Copy)
+pub struct StudioQa { pub accepted:bool, pub checked:u64, pub rejected_frame:u64, pub peak_triangles:u64 }
+// CPU preflight. This is geometry/time/scene validation, not a pixel/image
+// quality metric. Bound total inspected geometry and keyed nodes across the
+// window; samples are independent and may be requested in any order.
+pub fn studio_verify_frames(scene:Scene,nodes:Vec<StudioNode>,clock:StudioClock,frames:Vec<u64>,timing:StudioTiming) -> StudioQa {
+    if frames.is_empty()||frames.len()>600||nodes.len()>256||scene.objects.len()>256 { return StudioQa{accepted:false,checked:0,rejected_frame:std.u64.MAX,peak_triangles:0} }
+    let cost:u64=0
+    for n in nodes {
+        if n.source>=scene.objects.len()||n.keys.len()>1024 { return StudioQa{accepted:false,checked:0,rejected_frame:std.u64.MAX,peak_triangles:0} }
+        let mesh=scene.objects[n.source].mesh
+        if mesh.faces.len()>3000000 || mesh.vertices.len()>1000000 { return StudioQa{accepted:false,checked:0,rejected_frame:std.u64.MAX,peak_triangles:0} }
+        let m=mesh.faces.len()+mesh.vertices.len()
+        if m>3000000 || cost>5000000-m || n.keys.len()>5000000-cost-m { return StudioQa{accepted:false,checked:0,rejected_frame:std.u64.MAX,peak_triangles:0} }
+        cost+=m+n.keys.len()
+    }
+    if cost>5000000/frames.len() { return StudioQa{accepted:false,checked:0,rejected_frame:std.u64.MAX,peak_triangles:0} }
+    let done:u64=0
+    let peak:u64=0
+    for n in frames {
+        match studio_frame(scene,nodes,clock,n,timing) { .Some(f)=>{if f.triangles>peak {peak=f.triangles} },.None=>{return StudioQa{accepted:false,checked:done,rejected_frame:n,peak_triangles:peak}} }
+        done+=1
+    }
+    StudioQa{accepted:true,checked:done,rejected_frame:std.u64.MAX,peak_triangles:peak}
+}
+pub fn studio_qa_banner() -> str {
+    let indexes:Vec<u64>=[]
+    for i in 0..24 { indexes.push(i) }
+    let report=studio_verify_frames(demo_scene(),[StudioNode{id:"cube",source:0,parent:std.u64.MAX,visible:true,keys:[]}],StudioClock{numerator:24,denominator:1,frames:24},indexes,StudioTiming.identity())
+    "studio_qa=${report.accepted} frames=${report.checked} peak_triangles=${report.peak_triangles}\n"
+}

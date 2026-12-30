@@ -51,6 +51,24 @@ priv fn token_ok(s: str) -> bool {
     }
     true
 }
+priv fn query_text_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+priv fn prompt_text_ok(s: str) -> bool {
+    if s.is_empty() || s.len() > 8192 { return false }
+    let saw_visible = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { return false }
+        if b > 32 { saw_visible = true }
+    }
+    saw_visible
+}
 priv fn space_value(s: EditorSpace) -> u64 {
     if s == .Layers { return 0 }
     if s == .Properties { return 1 }
@@ -96,16 +114,31 @@ priv fn lane_before(s: LaneState, t: LaneTool, target: str) -> Option<u64> {
 priv fn receipt_range(t:LaneTool,n:u64) -> bool {
     (t == .PaintOpacity && n <= 255) || (t == .PaintVisibility && n <= 1) || (t == .EditorSpace && n <= 3)
 }
+priv fn effective_receipt_tool(s: LaneState, idx: u64) -> LaneTool {
+    let r = s.receipts[idx]
+    if r.command.tool == .Rollback { return s.receipts[idx - 1].command.tool }
+    r.command.tool
+}
+priv fn effective_receipt_target(s: LaneState, idx: u64) -> str {
+    let r = s.receipts[idx]
+    if r.command.tool == .Rollback { return s.receipts[idx - 1].command.target.clone() }
+    r.command.target.clone()
+}
 priv fn lane_state_valid(s: LaneState) -> bool {
     if s.revision != s.receipts.len() || s.layers.len() > 256 || s.receipts.len() > 4096 { return false }
+    let layer_ids = Set.new<str>()
     for i in 0..s.layers.len() {
         if !token_ok(s.layers[i].id) || s.layers[i].opacity > 255 { return false }
-        for j in 0..i { if s.layers[i].id == s.layers[j].id { return false } }
+        if layer_ids.contains(s.layers[i].id) { return false }
+        let _ = layer_ids.insert(s.layers[i].id.clone())
     }
+    let intent_ids = Set.new<str>()
     for i in 0..s.receipts.len() {
         let r = s.receipts[i]
         if r.command.revision != i || r.result_revision != i+1 || !token_ok(r.command.intent) || !token_ok(r.command.principal) { return false }
         if !token_ok(r.command.target) || r.before == r.after { return false }
+        if intent_ids.contains(r.command.intent) { return false }
+        let _ = intent_ids.insert(r.command.intent.clone())
         if r.command.tool == .Rollback {
             if i == 0 || r.command.value != 0 { return false }
             let prior=s.receipts[i-1]
@@ -113,7 +146,38 @@ priv fn lane_state_valid(s: LaneState) -> bool {
         } else if !receipt_range(r.command.tool,r.before) || !receipt_range(r.command.tool,r.after) || r.command.value != r.after {
             return false
         }
-        for j in 0..i { if r.command.intent == s.receipts[j].command.intent { return false } }
+        let eff_t = effective_receipt_tool(s, i)
+        let eff_target = effective_receipt_target(s, i)
+        let live_now = lane_before(s, eff_t, eff_target)
+        match live_now {
+            .Some(_) => {},
+            .None => { return false },
+        }
+        let found_prior = false
+        let prior_after: u64 = 0
+        for j in 0..i {
+            if effective_receipt_tool(s, j) == eff_t && effective_receipt_target(s, j) == eff_target {
+                found_prior = true
+                prior_after = s.receipts[j].after
+            }
+        }
+        if found_prior && prior_after != r.before { return false }
+    }
+    for i in 0..s.receipts.len() {
+        let eff_t = effective_receipt_tool(s, i)
+        let eff_target = effective_receipt_target(s, i)
+        let has_later = false
+        for j in (i + 1)..s.receipts.len() {
+            if effective_receipt_tool(s, j) == eff_t && effective_receipt_target(s, j) == eff_target {
+                has_later = true
+            }
+        }
+        if !has_later {
+            match lane_before(s, eff_t, eff_target) {
+                .Some(live_val) => { if live_val != s.receipts[i].after { return false } },
+                .None => { return false },
+            }
+        }
     }
     true
 }
@@ -157,7 +221,7 @@ pub fn lane_preview(s: LaneState, c: LaneCommand, authenticated: str, role: Lane
 }
 pub fn lane_commit(move s: LaneState,c: LaneCommand,authenticated: str,role: LaneRole,preview: LaneReceipt) -> LaneResult {
     let decision = lane_preview(s,c,authenticated,role)
-    if !decision.accepted || decision.replayed { return LaneResult { decision:move decision, state:move s } }
+    if !decision.accepted { return LaneResult { decision:move decision, state:move s } }
     let actual = match decision.receipt {
         .Some(r) => { r.clone() },
         .None => { return LaneResult { decision:rejected_lane("Missing preview"),state:move s } }
@@ -165,6 +229,7 @@ pub fn lane_commit(move s: LaneState,c: LaneCommand,authenticated: str,role: Lan
     if !same_lane_command(actual.command,preview.command) || actual.before != preview.before || actual.after != preview.after || actual.result_revision != preview.result_revision {
         return LaneResult { decision:rejected_lane("Preview changed; review again"),state:move s }
     }
+    if decision.replayed { return LaneResult { decision:move decision, state:move s } }
     let t = c.tool
     let target = c.target.clone()
     let value = actual.after
@@ -185,7 +250,7 @@ pub fn lane_commit(move s: LaneState,c: LaneCommand,authenticated: str,role: Lan
 }
 
 // Straight-alpha, integer channel compositor. Mask and opacity multiply coverage.
-// Bounded before multiplication; no overflow or invalid channels can enter this lane.
+// Bounded before multiplication; Q24 coverage accumulator avoids sub-0.5 glaze loss.
 @derive(Copy, Eq, Show)
 pub struct LanePixel { pub r: u64, pub g: u64, pub b: u64, pub a: u64 }
 @derive(Copy)
@@ -194,20 +259,38 @@ pub struct LanePaint { pub pixel: LanePixel, pub opacity: u64, pub mask: u64, pu
 pub struct PixelResult { pub accepted: bool, pub pixel: LanePixel }
 priv fn pixel_ok(p: LanePixel) -> bool { p.r <= 255 && p.g <= 255 && p.b <= 255 && p.a <= 255 }
 priv fn divide_round(n: u64,d: u64) -> u64 { (n+d/2)/d }
-priv fn blend_channel(t: u64,b: u64,ta: u64,ba: u64,den: u64) -> u64 {
-    divide_round(t*ta*255+b*ba*(255-ta),den)
-}
 pub fn lane_composite(layers: Vec<LanePaint>) -> PixelResult {
-    let out = LanePixel {r:0,g:0,b:0,a:0}
+    if layers.len() > 256 { return PixelResult { accepted:false, pixel:LanePixel{r:0,g:0,b:0,a:0} } }
+    let max_cov: u64 = 16581375
+    let cov_out: u64 = 0
+    let r_s: u64 = 0
+    let g_s: u64 = 0
+    let b_s: u64 = 0
     for l in layers {
         if !pixel_ok(l.pixel) || l.opacity > 255 || l.mask > 255 { return PixelResult { accepted:false,pixel:LanePixel{r:0,g:0,b:0,a:0} } }
         if !l.visible { continue }
-        let ta = divide_round(l.pixel.a*l.opacity*l.mask,65025)
-        if ta == 0 { continue }
-        let den = ta*255+out.a*(255-ta)
-        out = LanePixel {r:blend_channel(l.pixel.r,out.r,ta,out.a,den),g:blend_channel(l.pixel.g,out.g,ta,out.a,den),b:blend_channel(l.pixel.b,out.b,ta,out.a,den),a:divide_round(den,255)}
+        let cov_t = l.pixel.a * l.opacity * l.mask
+        if cov_t == 0 { continue }
+        let rem_b = divide_round(cov_out * (max_cov - cov_t), max_cov)
+        let den = cov_t + rem_b
+        r_s = divide_round((l.pixel.r * 255) * cov_t + r_s * rem_b, den)
+        g_s = divide_round((l.pixel.g * 255) * cov_t + g_s * rem_b, den)
+        b_s = divide_round((l.pixel.b * 255) * cov_t + b_s * rem_b, den)
+        cov_out = den
     }
-    PixelResult{accepted:true,pixel:out}
+    let out_a = divide_round(cov_out, 65025)
+    if out_a == 0 {
+        return PixelResult { accepted:true, pixel:LanePixel{r:0,g:0,b:0,a:0} }
+    }
+    PixelResult {
+        accepted:true,
+        pixel:LanePixel {
+            r:divide_round(r_s, 255),
+            g:divide_round(g_s, 255),
+            b:divide_round(b_s, 255),
+            a:out_a,
+        },
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -228,31 +311,81 @@ pub struct ProviderSpec {
 }
 pub struct ProviderGrant { pub exact_request: ProviderSpec, pub allow_network: bool, pub approved_cost_cents: u64 }
 pub struct ProviderDecision { pub accepted: bool, pub network_needed: bool, pub reason: str }
-priv fn deny_provider(reason: str) -> ProviderDecision { ProviderDecision{accepted:false,network_needed:false,reason:reason.clone()} }
-priv fn nonblank(s:str) -> bool {
-    for i in 0..s.len() { if s.byte(i) > 32 { return true } }
-    false
+pub struct ProviderLedger { pub entries: Vec<ProviderSpec>, pub spent_cents: u64 }
+pub struct ProviderDispatchResult {
+    pub accepted: bool,
+    pub replayed: bool,
+    pub network_needed: bool,
+    pub reason: str,
+    pub ledger: ProviderLedger
 }
+priv fn deny_provider(reason: str) -> ProviderDecision { ProviderDecision{accepted:false,network_needed:false,reason:reason.clone()} }
 priv fn same_provider_request(p: ProviderSpec,q: ProviderSpec) -> bool {
     if p.request_id != q.request_id || p.mode != q.mode || p.provider != q.provider || p.adapter_id != q.adapter_id || p.prompt != q.prompt || p.credential_alias != q.credential_alias || p.max_cost_cents != q.max_cost_cents || p.retopology != q.retopology || p.unwrap_uv != q.unwrap_uv || p.image_ids.len() != q.image_ids.len() { return false }
     for i in 0..p.image_ids.len() { if p.image_ids[i] != q.image_ids[i] { return false } }
     true
 }
-pub fn lane_provider_preflight(p: ProviderSpec, g: ProviderGrant) -> ProviderDecision {
-    if !token_ok(p.request_id) || !token_ok(p.adapter_id) || !same_provider_request(p,g.exact_request) || !nonblank(p.prompt) || p.prompt.len() > 8192 { return deny_provider("Invalid request identity or prompt") }
-    if p.image_ids.len() > 16 || (p.mode == .TextToMesh && !p.image_ids.is_empty()) || (p.mode == .ImageToMesh && p.image_ids.is_empty()) { return deny_provider("Image count does not match generation mode") }
-    for i in 0..p.image_ids.len() {
-        if !token_ok(p.image_ids[i]) { return deny_provider("Use an authorized asset ID, not a path or URL") }
-        for j in 0..i { if p.image_ids[i] == p.image_ids[j] { return deny_provider("Duplicate input asset") } }
+priv fn provider_spec_shape_ok(p: ProviderSpec) -> Option<str> {
+    if !token_ok(p.request_id) || !token_ok(p.adapter_id) || !prompt_text_ok(p.prompt) {
+        return .Some("Invalid request identity or prompt")
     }
+    if p.max_cost_cents > 100000 {
+        return .Some("Requested budget exceeds single-job cap")
+    }
+    if p.image_ids.len() > 16 || (p.mode == .TextToMesh && !p.image_ids.is_empty()) || (p.mode == .ImageToMesh && p.image_ids.is_empty()) {
+        return .Some("Image count does not match generation mode")
+    }
+    for i in 0..p.image_ids.len() {
+        if !token_ok(p.image_ids[i]) { return .Some("Use an authorized asset ID, not a path or URL") }
+        for j in 0..i { if p.image_ids[i] == p.image_ids[j] { return .Some("Duplicate input asset") } }
+    }
+    if p.provider == .Local && (!p.credential_alias.is_empty() || p.max_cost_cents != 0) {
+        return .Some("Local adapter cannot carry a credential or paid budget")
+    }
+    if p.provider == .Byok && !token_ok(p.credential_alias) {
+        return .Some("BYOK requires a host credential alias")
+    }
+    if p.provider == .Hosted && !p.credential_alias.is_empty() {
+        return .Some("Hosted account uses a host-managed credential")
+    }
+    .None
+}
+pub fn lane_provider_preflight(p: ProviderSpec, g: ProviderGrant) -> ProviderDecision {
+    if !same_provider_request(p,g.exact_request) { return deny_provider("Invalid request identity or prompt") }
+    match provider_spec_shape_ok(p) {
+        .Some(msg) => { return deny_provider(msg) },
+        .None => {},
+    }
+    if g.approved_cost_cents > 100000 { return deny_provider("Approved budget exceeds single-job cap") }
     if p.provider == .Local {
-        if !p.credential_alias.is_empty() || p.max_cost_cents != 0 { return deny_provider("Local adapter cannot carry a credential or paid budget") }
+        if g.allow_network || g.approved_cost_cents != 0 { return deny_provider("Local grant cannot authorize network or paid spend") }
         return ProviderDecision{accepted:true,network_needed:false,reason:"Validated offline contract; no generation executed"}
     }
-    if p.provider == .Byok && !token_ok(p.credential_alias) { return deny_provider("BYOK requires a host credential alias") }
-    if p.provider == .Hosted && !p.credential_alias.is_empty() { return deny_provider("Hosted account uses a host-managed credential") }
     if !g.allow_network || p.max_cost_cents > g.approved_cost_cents { return deny_provider("Network or spend approval missing") }
     ProviderDecision{accepted:true,network_needed:true,reason:"Contract valid; adapter and exact host approval still required"}
+}
+pub fn lane_provider_dispatch(move ledger: ProviderLedger, p: ProviderSpec, g: ProviderGrant) -> ProviderDispatchResult {
+    let pre = lane_provider_preflight(p, g)
+    if !pre.accepted {
+        return ProviderDispatchResult { accepted:false, replayed:false, network_needed:false, reason:pre.reason, ledger:move ledger }
+    }
+    if ledger.entries.len() > 4096 || ledger.spent_cents > 10000000 {
+        return ProviderDispatchResult { accepted:false, replayed:false, network_needed:false, reason:"Invalid or exhausted provider ledger", ledger:move ledger }
+    }
+    for existing in ledger.entries {
+        if existing.request_id == p.request_id {
+            if same_provider_request(existing, p) {
+                return ProviderDispatchResult { accepted:true, replayed:true, network_needed:false, reason:"Idempotent replay; already dispatched", ledger:move ledger }
+            }
+            return ProviderDispatchResult { accepted:false, replayed:false, network_needed:false, reason:"Request ID already dispatched with different parameters", ledger:move ledger }
+        }
+    }
+    if ledger.entries.len() == 4096 || ledger.spent_cents + p.max_cost_cents > 10000000 {
+        return ProviderDispatchResult { accepted:false, replayed:false, network_needed:false, reason:"Provider ledger capacity or cumulative budget exhausted", ledger:move ledger }
+    }
+    ledger.spent_cents += p.max_cost_cents
+    ledger.entries.push(p.clone())
+    ProviderDispatchResult { accepted:true, replayed:false, network_needed:pre.network_needed, reason:pre.reason, ledger:move ledger }
 }
 
 // Local search only. Stable IDs and tags belong to supplied, authorized assets;
@@ -265,11 +398,11 @@ priv fn string_vector_contains(xs: Vec<str>, q: str) -> bool {
 }
 pub fn lane_asset_search(assets: Vec<LaneAsset>, wanted: str) -> SearchResult {
     let ids: Vec<str> = []
-    let seen: Vec<str> = []
-    if wanted.is_empty() || wanted.len() > 128 { return SearchResult{accepted:false,ids:[]} }
+    let seen = Set.new<str>()
+    if !query_text_ok(wanted) || assets.len() > 4096 { return SearchResult{accepted:false,ids:[]} }
     for a in assets {
-        if !token_ok(a.id) || string_vector_contains(seen,a.id) { return SearchResult{accepted:false,ids:[]} }
-        seen.push(a.id.clone())
+        if !token_ok(a.id) || a.tags.len() > 64 || seen.contains(a.id) { return SearchResult{accepted:false,ids:[]} }
+        let _ = seen.insert(a.id.clone())
         if a.eligible && string_vector_contains(a.tags,wanted) { ids.push(a.id.clone()) }
     }
     SearchResult{accepted:true,ids:move ids}
@@ -278,12 +411,12 @@ pub struct BoardReference { pub asset_id: str, pub tags: Vec<str>, pub weight: u
 @derive(Copy)
 pub struct BoardScore { pub accepted: bool, pub score: u64 }
 pub fn lane_board_score(board: Vec<BoardReference>,wanted: str) -> BoardScore {
-    let seen: Vec<str> = []
+    let seen = Set.new<str>()
     let score: u64 = 0
-    if wanted.is_empty() || wanted.len() > 128 { return BoardScore{accepted:false,score:0} }
+    if !query_text_ok(wanted) || board.len() > 1024 { return BoardScore{accepted:false,score:0} }
     for item in board {
-        if !token_ok(item.asset_id) || string_vector_contains(seen,item.asset_id) || item.weight > 1000 { return BoardScore{accepted:false,score:0} }
-        seen.push(item.asset_id.clone())
+        if !token_ok(item.asset_id) || item.tags.len() > 64 || seen.contains(item.asset_id) || item.weight > 1000 { return BoardScore{accepted:false,score:0} }
+        let _ = seen.insert(item.asset_id.clone())
         if string_vector_contains(item.tags,wanted) {
             if score > std.u64.MAX-item.weight { return BoardScore{accepted:false,score:0} }
             score += item.weight
@@ -308,11 +441,14 @@ pub fn lane_demo_banner() -> str {
     }
     let pixel=lane_composite([LanePaint{pixel:LanePixel{r:255,g:50,b:10,a:128},opacity:255,mask:255,visible:true}])
     let gen=ProviderSpec{request_id:"demo-job",mode:.TextToMesh,provider:.Local,adapter_id:"local-demo",prompt:"demo chair",image_ids:[],credential_alias:"",max_cost_cents:0,retopology:false,unwrap_uv:false}
-    let preflight=lane_provider_preflight(gen,ProviderGrant{exact_request:gen.clone(),allow_network:false,approved_cost_cents:0})
+    let grant=ProviderGrant{exact_request:gen.clone(),allow_network:false,approved_cost_cents:0}
+    let preflight=lane_provider_preflight(gen,grant)
+    let dispatched=lane_provider_dispatch(ProviderLedger{entries:[],spent_cents:0},gen,ProviderGrant{exact_request:gen.clone(),allow_network:false,approved_cost_cents:0})
+    let provider_ok=preflight.accepted && dispatched.accepted && !dispatched.replayed
     let artifact=lane_artifact_metadata_valid(gen,ProviderArtifact{request_id:"demo-job",adapter_id:"local-demo",asset_id:"generated-placeholder",format:.Glb,bytes:128,vertices:3,triangles:1,retopology_done:false,uv_done:false})
     let board=lane_board_score([BoardReference{asset_id:"ref1",tags:["blue","blue"],weight:7}],"blue")
     let search=lane_asset_search([LaneAsset{id:"asset1",tags:["blue","blue"],eligible:true}],"blue")
-    "lane_demo commit=${committed} straight_alpha=${pixel.accepted} pixel_r=${pixel.pixel.r} pixel_a=${pixel.pixel.a} provider_contract=${preflight.accepted} network=${preflight.network_needed} artifact_metadata=${artifact} board_score=${board.score} assets=${search.ids.len()}\n"
+    "lane_demo commit=${committed} straight_alpha=${pixel.accepted} pixel_r=${pixel.pixel.r} pixel_a=${pixel.pixel.a} provider_contract=${provider_ok} network=${preflight.network_needed} artifact_metadata=${artifact} board_score=${board.score} assets=${search.ids.len()}\n"
 }
 
 @derive(Copy, Eq, Show)
@@ -331,8 +467,14 @@ pub struct ProviderArtifact {
 // Verify bounded, typed metadata only. The host must independently decode and
 // inspect the actual mesh, provenance, format, material/UV topology and file hash.
 pub fn lane_artifact_metadata_valid(p:ProviderSpec,a:ProviderArtifact) -> bool {
-    if !token_ok(p.request_id) || !token_ok(p.adapter_id) || a.request_id!=p.request_id || a.adapter_id!=p.adapter_id || !token_ok(a.asset_id) { return false }
+    match provider_spec_shape_ok(p) {
+        .Some(_) => { return false },
+        .None => {},
+    }
+    if a.request_id!=p.request_id || a.adapter_id!=p.adapter_id || !token_ok(a.asset_id) { return false }
+    if string_vector_contains(p.image_ids, a.asset_id) { return false }
     if a.bytes==0 || a.bytes>1073741824 || a.vertices<3 || a.vertices>10000000 || a.triangles==0 || a.triangles>20000000 { return false }
+    if a.vertices == 3 && a.triangles > 2 { return false }
     if p.retopology && !a.retopology_done { return false }
     if p.unwrap_uv && !a.uv_done { return false }
     true

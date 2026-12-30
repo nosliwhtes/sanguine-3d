@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+
+priv fn qa_fixture() -> LaneState {
+    LaneState {
+        revision: 0,
+        layers: [
+            LayerControl { id: "base", opacity: 255, visible: true },
+            LayerControl { id: "wash", opacity: 128, visible: true },
+        ],
+        space: .Layers,
+        receipts: [],
+    }
+}
+
+priv fn qa_cmd(intent: str, revision: u64, t: LaneTool, target: str, value: u64) -> LaneCommand {
+    LaneCommand {
+        intent: intent.clone(),
+        principal: "artist",
+        revision: revision,
+        tool: t,
+        target: target.clone(),
+        value: value,
+    }
+}
+
+priv fn qa_preview(s: LaneState, c: LaneCommand) -> LaneReceipt {
+    let p = lane_preview(s, c, "artist", .Editor)
+    assert p.accepted
+    match p.receipt {
+        .Some(r) => r.clone(),
+        .None => {
+            assert false
+            LaneReceipt { command: c.clone(), before: 0, after: 0, result_revision: 0 }
+        },
+    }
+}
+
+priv fn qa_local_spec() -> ProviderSpec {
+    ProviderSpec {
+        request_id: "qa-job-1",
+        mode: .TextToMesh,
+        provider: .Local,
+        adapter_id: "local-demo",
+        prompt: "model a low poly lantern",
+        image_ids: [],
+        credential_alias: "",
+        max_cost_cents: 0,
+        retopology: true,
+        unwrap_uv: true,
+    }
+}
+
+priv fn qa_nul_prompt() -> str fails { std.Malformed } {
+    let b = std.bytes.Bytes.new()
+    b.push_str("safe chair")
+    b.push_byte(0u8)
+    b.push_str("hidden suffix")
+    b.to_str()?
+}
+
+test "qa_01_replay_must_reject_forged_preview_receipt" {
+    let s = qa_fixture()
+    let c = qa_cmd("p1", 0, .PaintOpacity, "wash", 120)
+    let p = qa_preview(s, c)
+    let first = lane_commit(move s, c, "artist", .Editor, p)
+    assert first.decision.accepted
+    let forged = LaneReceipt {
+        command: qa_cmd("forged", 99, .Rollback, "base", 999),
+        before: 255,
+        after: 0,
+        result_revision: 100,
+    }
+    let replay = lane_commit(move first.state, c, "artist", .Editor, forged)
+    assert !replay.decision.accepted
+}
+
+test "qa_02_corrupted_receipt_chain_before_mismatch_refuses_rollback" {
+    let s = qa_fixture()
+    let c1 = qa_cmd("p1", 0, .PaintOpacity, "wash", 200)
+    let p1 = qa_preview(s, c1)
+    let first = lane_commit(move s, c1, "artist", .Editor, p1)
+    let c2 = qa_cmd("p2", 1, .PaintOpacity, "wash", 120)
+    let p2 = qa_preview(first.state, c2)
+    let second = lane_commit(move first.state, c2, "artist", .Editor, p2)
+    second.state.receipts[1].before = 7
+    let d = lane_preview(second.state, qa_cmd("undo", 2, .Rollback, "p2", 0), "artist", .Editor)
+    assert !d.accepted
+}
+
+test "qa_03_live_layer_drift_against_latest_receipt_refuses_mutation" {
+    let s = qa_fixture()
+    let c1 = qa_cmd("p1", 0, .PaintOpacity, "wash", 200)
+    let p1 = qa_preview(s, c1)
+    let first = lane_commit(move s, c1, "artist", .Editor, p1)
+    first.state.layers[1].opacity = 255
+    let d = lane_preview(first.state, qa_cmd("p2", 1, .PaintOpacity, "wash", 50), "artist", .Editor)
+    assert !d.accepted
+}
+
+test "qa_04_phantom_target_and_bad_editorspace_target_in_receipts_refuse" {
+    let s = qa_fixture()
+    s.revision = 1
+    s.receipts.push(LaneReceipt {
+        command: qa_cmd("p1", 0, .PaintOpacity, "ghost", 20),
+        before: 10,
+        after: 20,
+        result_revision: 1,
+    })
+    assert !lane_preview(s, qa_cmd("p1", 0, .PaintOpacity, "ghost", 20), "artist", .Editor).accepted
+
+    let t = qa_fixture()
+    t.revision = 1
+    t.space = .Properties
+    t.receipts.push(LaneReceipt {
+        command: qa_cmd("s1", 0, .EditorSpace, "not-workspace", 1),
+        before: 0,
+        after: 1,
+        result_revision: 1,
+    })
+    assert !lane_preview(t, qa_cmd("s1", 0, .EditorSpace, "not-workspace", 1), "artist", .Editor).accepted
+}
+
+test "qa_05_provider_local_rejects_network_or_paid_grant" {
+    let p = qa_local_spec()
+    let g_net = ProviderGrant { exact_request: p.clone(), allow_network: true, approved_cost_cents: 0 }
+    let g_cost = ProviderGrant { exact_request: p.clone(), allow_network: false, approved_cost_cents: 500 }
+    assert !lane_provider_preflight(p, g_net).accepted
+    assert !lane_provider_preflight(p, g_cost).accepted
+}
+
+test "qa_06_provider_rejects_unbounded_cost_and_prompt_control_bytes" {
+    let p = qa_local_spec()
+    p.provider = .Hosted
+    p.credential_alias = ""
+    p.max_cost_cents = std.u64.MAX
+    let g = ProviderGrant { exact_request: p.clone(), allow_network: true, approved_cost_cents: std.u64.MAX }
+    assert !lane_provider_preflight(p, g).accepted
+
+    let p2 = qa_local_spec()
+    p2.prompt = qa_nul_prompt()?
+    let g2 = ProviderGrant { exact_request: p2.clone(), allow_network: false, approved_cost_cents: 0 }
+    assert !lane_provider_preflight(p2, g2).accepted
+}
+
+test "qa_07_artifact_metadata_rejects_invalid_spec_and_input_collision" {
+    let p = qa_local_spec()
+    p.prompt = "   "
+    let a = ProviderArtifact {
+        request_id: p.request_id.clone(),
+        adapter_id: p.adapter_id.clone(),
+        asset_id: "mesh-out-1",
+        format: .Glb,
+        bytes: 256,
+        vertices: 4,
+        triangles: 2,
+        retopology_done: true,
+        uv_done: true,
+    }
+    assert !lane_artifact_metadata_valid(p, a)
+
+    let p_img = qa_local_spec()
+    p_img.mode = .ImageToMesh
+    p_img.image_ids = ["ref-img-1"]
+    let a_collide = ProviderArtifact {
+        request_id: p_img.request_id.clone(),
+        adapter_id: p_img.adapter_id.clone(),
+        asset_id: "ref-img-1",
+        format: .Glb,
+        bytes: 256,
+        vertices: 4,
+        triangles: 2,
+        retopology_done: true,
+        uv_done: true,
+    }
+    assert !lane_artifact_metadata_valid(p_img, a_collide)
+}
+
+test "qa_08_dos_bounds_reject_excessive_layers_tags_and_control_queries" {
+    let layers: Vec<LanePaint> = []
+    for _ in 0u64..257u64 {
+        layers.push(LanePaint {
+            pixel: LanePixel { r: 10, g: 20, b: 30, a: 128 },
+            opacity: 255,
+            mask: 255,
+            visible: true,
+        })
+    }
+    assert !lane_composite(layers).accepted
+
+    let tags: Vec<str> = []
+    for _ in 0u64..65u64 { tags.push("blue") }
+    assert !lane_asset_search([LaneAsset { id: "a1", tags: tags.clone(), eligible: true }], "blue").accepted
+    assert !lane_board_score([BoardReference { asset_id: "r1", tags: tags, weight: 1 }], "blue").accepted
+    assert !lane_asset_search([LaneAsset { id: "a1", tags: ["blue"], eligible: true }], "blue\n").accepted
+}
+
+test "qa_09_paint_sub_half_coverage_glaze_accumulates_without_zero_drop" {
+    let layers: Vec<LanePaint> = [
+        LanePaint { pixel: LanePixel { r: 0, g: 0, b: 0, a: 255 }, opacity: 255, mask: 255, visible: true },
+    ]
+    for _ in 0u64..64u64 {
+        layers.push(LanePaint {
+            pixel: LanePixel { r: 255, g: 255, b: 255, a: 16 },
+            opacity: 7,
+            mask: 255,
+            visible: true,
+        })
+    }
+    let res = lane_composite(layers)
+    assert res.accepted && res.pixel.r >= 25 && res.pixel.a == 255
+}
+
+test "qa_10_legacy_mesh_to_obj_rejects_newline_injection_and_bad_faces" {
+    let injected = Mesh {
+        name: "Cube\nmtllib /etc/passwd",
+        vertices: [Vec3 { x: 0, y: 0, z: 0 }, Vec3 { x: 1, y: 0, z: 0 }, Vec3 { x: 0, y: 1, z: 0 }],
+        faces: [0u64, 1, 2],
+    }
+    assert !injected.to_obj().contains("mtllib")
+
+    let oob = Mesh {
+        name: "Tri",
+        vertices: [Vec3 { x: 0, y: 0, z: 0 }, Vec3 { x: 1, y: 0, z: 0 }, Vec3 { x: 0, y: 1, z: 0 }],
+        faces: [0u64, 1, 99],
+    }
+    assert oob.to_obj().is_empty()
+
+    let max_idx = Mesh {
+        name: "Wrap",
+        vertices: [Vec3 { x: 0, y: 0, z: 0 }, Vec3 { x: 1, y: 0, z: 0 }, Vec3 { x: 0, y: 1, z: 0 }],
+        faces: [std.u64.MAX, 0, 1],
+    }
+    assert max_idx.to_obj().is_empty()
+}
+
+test "qa_11_legacy_vec3_and_cube_avoid_i64_overflow_traps" {
+    let bad_cube = cube("Min", std.i64.MIN)
+    assert bad_cube.vertices.is_empty()
+    let neg_cube = cube("Neg", -5)
+    assert neg_cube.vertices.is_empty()
+
+    let sum = Vec3 { x: std.i64.MAX, y: std.i64.MIN, z: 0 }.add(Vec3 { x: 10, y: -10, z: 5 })
+    assert sum.x == std.i64.MAX && sum.y == std.i64.MIN && sum.z == 5
+    let d = Vec3 { x: 3037000500, y: 0, z: 0 }.dot(Vec3 { x: 3037000500, y: 0, z: 0 })
+    assert d == std.i64.MAX
+}
+
+test "qa_12_legacy_moodboard_search_and_generation_enforce_lane_invariants" {
+    let blank_req = GenerationRequest {
+        prompt: "   ",
+        provider: .Local,
+        image_count: 0,
+        retopologize: false,
+        unwrap_uv: false,
+    }
+    assert !blank_req.valid()
+
+    let board: Vec<MoodboardItem> = [
+        MoodboardItem { title: "forest", tags: ["green", "green"], weight: 3 },
+    ]
+    assert moodboard_score(board, "green") == 3
+
+    let overflow_board: Vec<MoodboardItem> = [
+        MoodboardItem { title: "a", tags: ["green"], weight: std.u64.MAX },
+        MoodboardItem { title: "b", tags: ["green"], weight: 10 },
+    ]
+    assert moodboard_score(overflow_board, "green") == std.u64.MAX
+
+    let assets: Vec<Asset> = [Asset { name: "pine", tags: ["green", "green"] }]
+    assert search_assets(assets, "green").len() == 1
+}

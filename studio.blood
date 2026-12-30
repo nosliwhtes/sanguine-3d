@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Sanguine's pure scene sampling and linear-light paint boundary. Bloodshot
+// provides the MIT-licensed transfer curves, affine math, and time remapping.
+namespace sanguine3d
+
+@derive(Copy)
+pub struct StudioClock { pub numerator:u64, pub denominator:u64, pub frames:u64 }
+pub fn StudioClock.frame_ns(c:StudioClock, frame:u64) -> Option<u64> {
+    if c.numerator == 0 || c.numerator > 240000 || c.denominator == 0 || c.denominator > 1001 ||
+       c.numerator < c.denominator || c.numerator > 240*c.denominator || c.frames == 0 || c.frames > 1000000 || frame >= c.frames { return .None }
+    .Some(frame*c.denominator*1000000000/c.numerator)
+}
+
+priv fn studio_byte(x:f64) -> u64 { (std.f64.max(0.0,std.f64.min(1.0,x))*255.0+0.5).to_u64() }
+priv fn empty_studio_pixel(ok:bool) -> PixelResult { PixelResult{accepted:ok,pixel:LanePixel{r:0,g:0,b:0,a:0}} }
+// Explicit sRGB input/output. Decode before premultiplying, accumulate in
+// linear f64, unassociate and encode once at the output. Legacy byte-space
+// composite remains available for compatibility, not for physical rendering.
+pub fn studio_paint_linear_srgb(layers:Vec<LanePaint>) -> PixelResult {
+    if layers.len()>256 { return empty_studio_pixel(false) }
+    let a:f64=0.0
+    let r:f64=0.0
+    let g:f64=0.0
+    let b:f64=0.0
+    for l in layers {
+        if l.pixel.r>255 || l.pixel.g>255 || l.pixel.b>255 || l.pixel.a>255 || l.opacity>255 || l.mask>255 { return empty_studio_pixel(false) }
+        if !l.visible { continue }
+        let ta=(l.pixel.a*l.opacity*l.mask).to_f64()/16581375.0
+        let remaining=1.0-ta
+        r=bloodshot.color.Transfer.Srgb.decode(l.pixel.r.to_f64()/255.0)*ta+r*remaining
+        g=bloodshot.color.Transfer.Srgb.decode(l.pixel.g.to_f64()/255.0)*ta+g*remaining
+        b=bloodshot.color.Transfer.Srgb.decode(l.pixel.b.to_f64()/255.0)*ta+b*remaining
+        a=ta+a*remaining
+    }
+    let alpha=studio_byte(a)
+    if alpha==0 { return empty_studio_pixel(true) }
+    PixelResult{accepted:true,pixel:LanePixel{r:studio_byte(bloodshot.color.Transfer.Srgb.encode(r/a)),g:studio_byte(bloodshot.color.Transfer.Srgb.encode(g/a)),b:studio_byte(bloodshot.color.Transfer.Srgb.encode(b/a)),a:alpha}}
+}
+
+@derive(Copy)
+pub struct StudioKey { pub time_ns:u64, pub offset:bloodshot.V3, pub yaw:f32, pub scale:bloodshot.V3 }
+pub struct StudioNode { pub id:str, pub source:u64, pub parent:u64, pub visible:bool, pub keys:Vec<StudioKey> }
+pub struct StudioFrameNode { pub id:str, pub source:u64, pub world:bloodshot.Transform3D, pub visible:bool, pub triangles:u64 }
+pub struct StudioFrame { pub time_ns:u64, pub source_ns:i64, pub shutter:bloodshot.ShutterSample, pub nodes:Vec<StudioFrameNode>, pub triangles:u64 }
+
+priv fn studio_id_ok(x:str) -> bool {
+    if x.is_empty() || x.len()>64 { return false }
+    for i in 0..x.len() { let b=x.byte(i); if !((b>=65 && b<=90)||(b>=97 && b<=122)||(b>=48 && b<=57)||b==45||b==95||b==46) { return false } }
+    true
+}
+priv fn studio_v_ok(v:bloodshot.V3, bound:f32) -> bool {
+    std.f32.is_finite(v.x)&&std.f32.is_finite(v.y)&&std.f32.is_finite(v.z)&&std.f32.abs(v.x)<=bound&&std.f32.abs(v.y)<=bound&&std.f32.abs(v.z)<=bound
+}
+priv fn studio_world_ok(v:bloodshot.Transform3D) -> bool {
+    studio_v_ok(v.x,1000000000.0)&&studio_v_ok(v.y,1000000000.0)&&studio_v_ok(v.z,1000000000.0)&&studio_v_ok(v.origin,1000000000.0) && std.f32.abs(v.x.dot(v.y.cross(v.z)))>1.0e-12
+}
+priv fn studio_key_valid(k:StudioKey) -> bool {
+    k.time_ns<=1000000000000000000 && studio_v_ok(k.offset,1000000.0) && std.f32.is_finite(k.yaw) && std.f32.abs(k.yaw)<=1000000.0 &&
+    studio_v_ok(k.scale,1000.0) && k.scale.x>=0.0001 && k.scale.y>=0.0001 && k.scale.z>=0.0001
+}
+priv fn studio_key_at(keys:Vec<StudioKey>, t:u64) -> Option<StudioKey> {
+    if keys.len()>1024 { return .None }
+    let prior:u64=0
+    for i in 0..keys.len() {
+        if !studio_key_valid(keys[i]) || (i>0 && keys[i].time_ns<=prior) { return .None }
+        prior=keys[i].time_ns
+    }
+    if keys.is_empty() { return .Some(StudioKey{time_ns:t,offset:bloodshot.v3(0.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)}) }
+    if t<=keys[0].time_ns { return .Some(keys[0]) }
+    for i in 1..keys.len() {
+        let a=keys[i-1]
+        let b=keys[i]
+        if t<=b.time_ns {
+            let u=((t-a.time_ns).to_f64()/(b.time_ns-a.time_ns).to_f64()).to_f32()
+            return .Some(StudioKey{time_ns:t,offset:a.offset.lerp(b.offset,u),yaw:a.yaw+(b.yaw-a.yaw)*u,scale:a.scale.lerp(b.scale,u)})
+        }
+    }
+    .Some(keys[keys.len()-1])
+}
+// Pure frame evaluation. Nodes use stable names and explicitly ordered parents;
+// no mutable animation clock, scene change, environment dependency or I/O.
+pub fn studio_frame(scene:Scene, nodes:Vec<StudioNode>, clock:StudioClock, frame:u64, timing:StudioTiming) -> Option<StudioFrame> {
+    if nodes.len()>256 || scene.objects.len()>256 { return .None }
+    let t=match clock.frame_ns(frame) { .Some(n)=>n, .None=>{return .None} }
+    let map=match timing.map() { .Some(m)=>{move m}, .None=>{return .None} }
+    let shutter=map.sample(std.time.Duration{ns:t.to_i64()},std.time.Duration{ns:timing.shutter_ns.to_i64()})
+    let source=map.at(std.time.Duration{ns:t.to_i64()}).ns
+    if source<0 || source>1000000000000000000 { return .None }
+    let out:Vec<StudioFrameNode>=[]
+    let tris:u64=0
+    let inspected_indices:u64=0
+    for i in 0..nodes.len() {
+        let node=nodes[i]
+        if !studio_id_ok(node.id) || node.source>=scene.objects.len() || (node.parent!=std.u64.MAX && node.parent>=i) { return .None }
+        for j in 0..i { if nodes[j].id==node.id { return .None } }
+        let obj=scene.objects[node.source]
+        if obj.mesh.vertices.len()>1000000 || obj.mesh.faces.len()>3000000 || obj.mesh.faces.len()%3!=0 { return .None }
+        if obj.mesh.faces.len()>3000000-inspected_indices || obj.mesh.vertices.len()>3000000-inspected_indices-obj.mesh.faces.len() { return .None }
+        inspected_indices+=obj.mesh.faces.len()+obj.mesh.vertices.len()
+        for v in obj.mesh.faces { if v>=obj.mesh.vertices.len() { return .None } }
+        for v in obj.mesh.vertices { if v.x < -1000000 || v.x>1000000 || v.y < -1000000 || v.y>1000000 || v.z < -1000000 || v.z>1000000 { return .None } }
+        let fi:u64=0
+        while fi<obj.mesh.faces.len() { let a=obj.mesh.faces[fi]; let b=obj.mesh.faces[fi+1]; let c=obj.mesh.faces[fi+2]; if a==b||a==c||b==c { return .None }; fi+=3 }
+        let k=match studio_key_at(node.keys,source.to_u64()) { .Some(n)=>n, .None=>{return .None} }
+        let rest=bloodshot.v3(obj.location.x.to_f32(),obj.location.y.to_f32(),obj.location.z.to_f32())
+        if !studio_v_ok(rest,1000000.0) { return .None }
+        let xf=bloodshot.Transform3D.at(rest.add(k.offset)).yaw(k.yaw).scaled(k.scale.x,k.scale.y,k.scale.z)
+        let world=if node.parent==std.u64.MAX { xf } else { out[node.parent].world.compose(xf) }
+        if !studio_world_ok(world) { return .None }
+        let visible=node.visible&&obj.visible&&(node.parent==std.u64.MAX||out[node.parent].visible)
+        let count=if visible { obj.mesh.faces.len()/3 } else { 0 }
+        tris+=count
+        out.push(StudioFrameNode{id:node.id.clone(),source:node.source,world:world,visible:visible,triangles:count})
+    }
+    .Some(StudioFrame{time_ns:t,source_ns:source,shutter:shutter,nodes:move out,triangles:tris})
+}
+
+pub fn studio_camera(origin:bloodshot.V3,target:bloodshot.V3,up:bloodshot.V3) -> Option<bloodshot.Transform3D> {
+    if !studio_v_ok(origin,1000000.0)||!studio_v_ok(target,1000000.0)||!studio_v_ok(up,1000000.0)||origin.distance(target)<0.000001 { return .None }
+    let xf=bloodshot.Transform3D.look_at(origin,target,up)
+    if !studio_world_ok(xf) { return .None }
+    .Some(xf)
+}
+
+pub fn studio_demo_banner() -> str {
+    let scene=demo_scene()
+    let clock=StudioClock{numerator:24,denominator:1,frames:24}
+    let nodes:Vec<StudioNode>=[StudioNode{id:"cube",source:0,parent:std.u64.MAX,visible:true,keys:[StudioKey{time_ns:0,offset:bloodshot.v3(0.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)},StudioKey{time_ns:1000000000,offset:bloodshot.v3(2.0,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)}]}]
+    let paint=studio_paint_linear_srgb([LanePaint{pixel:LanePixel{r:0,g:0,b:0,a:255},opacity:255,mask:255,visible:true},LanePaint{pixel:LanePixel{r:255,g:255,b:255,a:128},opacity:255,mask:255,visible:true}])
+    let frame=match studio_frame(scene,nodes,clock,12,StudioTiming.identity()) { .Some(f)=>{f}, .None=>{return "studio_frame=invalid\n"} }
+    let camera=match studio_camera(bloodshot.v3(0.0,2.0,5.0),bloodshot.v3(0.0,0.0,0.0),bloodshot.v3(0.0,1.0,0.0)) { .Some(c)=>{studio_world_ok(c)}, .None=>{false} }
+    "studio_frame_ns=${frame.time_ns} objects=${frame.nodes.len()} triangles=${frame.triangles} cube_x=${frame.nodes[0].world.origin.x} linear_white_over_black=${paint.pixel.r} camera=${camera}\n"
+}

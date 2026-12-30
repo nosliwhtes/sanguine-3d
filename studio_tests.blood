@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+
+priv fn studio_test_paint(r:u64,g:u64,b:u64,a:u64) -> LanePaint { LanePaint{pixel:LanePixel{r:r,g:g,b:b,a:a},opacity:255,mask:255,visible:true} }
+priv fn studio_test_key(t:u64,x:f32) -> StudioKey { StudioKey{time_ns:t,offset:bloodshot.v3(x,0.0,0.0),yaw:0.0,scale:bloodshot.v3(1.0,1.0,1.0)} }
+priv fn studio_test_fps24() -> StudioClock { StudioClock{numerator:24,denominator:1,frames:48} }
+priv fn studio_test_near(a:f32,b:f32) -> bool { std.f32.abs(a-b)<0.0001 }
+
+test "studio exact rational frame clock and bounds" {
+    let c=StudioClock{numerator:30000,denominator:1001,frames:90000}
+    assert c.frame_ns(0)==.Some(0)
+    assert c.frame_ns(30)==.Some(1001000000)
+    assert c.frame_ns(89999)==.Some(3002966633333)
+    assert c.frame_ns(90000)==.None
+    assert StudioClock{numerator:0,denominator:1,frames:24}.frame_ns(0)==.None
+    assert StudioClock{numerator:241,denominator:1,frames:24}.frame_ns(0)==.None
+    assert StudioClock{numerator:1,denominator:std.u64.MAX,frames:std.u64.MAX}.frame_ns(std.u64.MAX)==.None
+}
+
+test "studio linear-light white black and red blue compositing" {
+    let a=studio_paint_linear_srgb([studio_test_paint(0,0,0,255),studio_test_paint(255,255,255,128)])
+    assert a.accepted && a.pixel==LanePixel{r:188,g:188,b:188,a:255}
+    let b=studio_paint_linear_srgb([studio_test_paint(255,255,255,255),studio_test_paint(0,0,0,128)])
+    assert b.accepted && b.pixel==LanePixel{r:187,g:187,b:187,a:255}
+    let c=studio_paint_linear_srgb([studio_test_paint(0,0,255,255),studio_test_paint(255,0,0,128)])
+    assert c.accepted && c.pixel==LanePixel{r:188,g:0,b:187,a:255}
+    let d=studio_paint_linear_srgb([studio_test_paint(255,0,0,128)])
+    assert d.accepted && d.pixel==LanePixel{r:255,g:0,b:0,a:128}
+}
+
+test "studio faint glazes accumulate and malformed hidden controls reject" {
+    let layers:Vec<LanePaint>=[]
+    for i in 0..128 { layers.push(LanePaint{pixel:LanePixel{r:255,g:0,b:0,a:1},opacity:32,mask:32,visible:true}) }
+    let p=studio_paint_linear_srgb(layers)
+    assert p.accepted && p.pixel.r==255 && p.pixel.a>0
+    assert !studio_paint_linear_srgb([LanePaint{pixel:LanePixel{r:256,g:0,b:0,a:0},opacity:0,mask:0,visible:false}]).accepted
+    assert studio_paint_linear_srgb([studio_test_paint(255,0,0,0)]).pixel==LanePixel{r:0,g:0,b:0,a:0}
+}
+
+test "studio deterministic scene graph sampling across ordered and random frames" {
+    let scene=demo_scene()
+    let nodes:Vec<StudioNode>=[StudioNode{id:"root",source:0,parent:std.u64.MAX,visible:true,keys:[studio_test_key(0,0.0),studio_test_key(1000000000,4.0)]},StudioNode{id:"child",source:0,parent:0,visible:true,keys:[studio_test_key(0,3.0)]}]
+    let clock=studio_test_fps24()
+    let map=StudioTiming.identity()
+    match studio_frame(scene,nodes,clock,12,map) { .Some(f)=>{assert f.time_ns==500000000 && f.triangles==24 && studio_test_near(f.nodes[0].world.origin.x,2.0) && studio_test_near(f.nodes[1].world.origin.x,5.0)},.None=>{assert false} }
+    match studio_frame(scene,nodes,clock,0,map) { .Some(f)=>{assert studio_test_near(f.nodes[1].world.origin.x,3.0)},.None=>{assert false} }
+    match studio_frame(scene,nodes,clock,12,map) { .Some(f)=>{assert studio_test_near(f.nodes[1].world.origin.x,5.0)},.None=>{assert false} }
+    match studio_frame(scene,nodes,clock,36,map) { .Some(f)=>{assert studio_test_near(f.nodes[1].world.origin.x,7.0)},.None=>{assert false} }
+}
+
+test "studio rejects invalid node graph and malformed keyframes" {
+    let scene=demo_scene()
+    let map=StudioTiming.identity()
+    let c=studio_test_fps24()
+    assert studio_frame(scene,[StudioNode{id:"self",source:0,parent:0,visible:true,keys:[]}],c,0,map) is .None
+    assert studio_frame(scene,[StudioNode{id:"missing",source:1,parent:std.u64.MAX,visible:true,keys:[]}],c,0,map) is .None
+    assert studio_frame(scene,[StudioNode{id:"bad id",source:0,parent:std.u64.MAX,visible:true,keys:[]}],c,0,map) is .None
+    assert studio_frame(scene,[StudioNode{id:"dup",source:0,parent:std.u64.MAX,visible:true,keys:[]},StudioNode{id:"dup",source:0,parent:0,visible:true,keys:[]}],c,0,map) is .None
+    assert studio_frame(scene,[StudioNode{id:"node",source:0,parent:std.u64.MAX,visible:true,keys:[studio_test_key(5,0.0),studio_test_key(5,1.0)]}],c,0,map) is .None
+    assert studio_frame(scene,[StudioNode{id:"node",source:0,parent:std.u64.MAX,visible:true,keys:[studio_test_key(0,std.f32.NAN)]}],c,0,map) is .None
+}
+
+test "studio hidden parent suppresses descendants and camera rejects invalid inputs" {
+    let scene=demo_scene()
+    let nodes:Vec<StudioNode>=[StudioNode{id:"root",source:0,parent:std.u64.MAX,visible:false,keys:[]},StudioNode{id:"child",source:0,parent:0,visible:true,keys:[]}]
+    match studio_frame(scene,nodes,studio_test_fps24(),0,StudioTiming.identity()) { .Some(f)=>{assert f.triangles==0 && !f.nodes[1].visible},.None=>{assert false} }
+    assert studio_camera(bloodshot.v3(0.0,0.0,0.0),bloodshot.v3(0.0,0.0,0.0),bloodshot.v3(0.0,1.0,0.0)) is .None
+    match studio_camera(bloodshot.v3(0.0,5.0,0.0),bloodshot.v3(0.0,0.0,0.0),bloodshot.v3(0.0,1.0,0.0)) { .Some(c)=>{assert studio_test_near(c.z.y,1.0) && studio_test_near(c.x.dot(c.y),0.0) && studio_test_near(c.x.dot(c.y.cross(c.z)),1.0)},.None=>{assert false} }
+}
+
+test "studio Bloodshot unwrapped shutter survives loop seam and reverse" {
+    let m=bloodshot.TimeMap.looped(std.time.Duration{ns:1000000000})
+    let s=m.sample(std.time.Duration{ns:990000000},std.time.Duration{ns:20000000})
+    assert s.open.ns==990000000 && s.close.ns==1010000000 && s.rate==1.0
+    let r=bloodshot.TimeMap.reversed(std.time.Duration{ns:1000000000})
+    let v=r.sample(std.time.Duration{ns:200000000},std.time.Duration{ns:20000000})
+    assert v.open.ns==800000000 && v.close.ns==780000000 && v.rate== -1.0
+}
+
+test "studio timing rejects invalid bounds and emits actual loop shutter metadata" {
+    assert StudioTiming{speed:std.f64.NAN,offset_ns:0,duration_ns:10,reverse:false,looped:false,shutter_ns:0}.map() is .None
+    assert StudioTiming{speed:1.0,offset_ns:0,duration_ns:0,reverse:false,looped:true,shutter_ns:0}.map() is .None
+    assert StudioTiming{speed:17.0,offset_ns:0,duration_ns:1,reverse:false,looped:false,shutter_ns:0}.map() is .None
+    let t=StudioTiming{speed:1.0,offset_ns:490000000,duration_ns:1000000000,reverse:false,looped:true,shutter_ns:20000000}
+    match studio_frame(demo_scene(),[StudioNode{id:"one",source:0,parent:std.u64.MAX,visible:true,keys:[]}],studio_test_fps24(),12,t) { .Some(f)=>{assert f.source_ns==990000000 && f.shutter.open.ns==990000000 && f.shutter.close.ns==1010000000 && f.shutter.rate==1.0},.None=>{assert false} }
+}
+
+test "studio sequence preflight verifies random access and reports first failing frame" {
+    let scene=demo_scene()
+    let nodes:Vec<StudioNode>=[StudioNode{id:"cube",source:0,parent:std.u64.MAX,visible:true,keys:[studio_test_key(0,0.0),studio_test_key(1000000000,2.0)]}]
+    let a=studio_verify_frames(scene,nodes,studio_test_fps24(),[23,0,12,47],StudioTiming.identity())
+    assert a.accepted && a.checked==4 && a.peak_triangles==12
+    let b=studio_verify_frames(scene,nodes,studio_test_fps24(),[23,0,48,12],StudioTiming.identity())
+    assert !b.accepted && b.checked==2 && b.rejected_frame==48
+    assert !studio_verify_frames(scene,nodes,studio_test_fps24(),[],StudioTiming.identity()).accepted
+}
+
+test "studio frame preflight refuses malformed legacy geometry" {
+    let scene=Scene{name:"bad",frame:0,objects:[SceneObject{name:"bad",mesh:Mesh{name:"bad",vertices:[Vec3{x:0,y:0,z:0},Vec3{x:1,y:0,z:0},Vec3{x:0,y:1,z:0}],faces:[0u64,0,2]},location:Vec3{x:0,y:0,z:0},visible:true}]}
+    assert studio_frame(scene,[StudioNode{id:"bad",source:0,parent:std.u64.MAX,visible:true,keys:[]}],studio_test_fps24(),0,StudioTiming.identity()) is .None
+}

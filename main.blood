@@ -1,11 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 namespace sanguine3d
 
 @derive(Copy, Eq, Show)
 pub struct Vec3 { x: i64, y: i64, z: i64 }
 
-pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
-pub fn Vec3.scale(a: Vec3, n: i64) -> Vec3 { Vec3 { x: a.x * n, y: a.y * n, z: a.z * n } }
-pub fn Vec3.dot(a: Vec3, b: Vec3) -> i64 { a.x * b.x + a.y * b.y + a.z * b.z }
+priv fn sat_add_i64(a: i64, b: i64) -> i64 {
+    if b > 0 && a > std.i64.MAX - b { return std.i64.MAX }
+    if b < 0 && a < std.i64.MIN - b { return std.i64.MIN }
+    a + b
+}
+
+priv fn sat_mul_i64(a: i64, b: i64) -> i64 {
+    if a == 0 || b == 0 { return 0 }
+    if (a == -1 && b == std.i64.MIN) || (b == -1 && a == std.i64.MIN) { return std.i64.MAX }
+    if a > 0 && b > 0 && a > std.i64.MAX / b { return std.i64.MAX }
+    if a > 0 && b < 0 && b < std.i64.MIN / a { return std.i64.MIN }
+    if a < 0 && b > 0 && a < std.i64.MIN / b { return std.i64.MIN }
+    if a < 0 && b < 0 && a < std.i64.MAX / b { return std.i64.MAX }
+    a * b
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: sat_add_i64(a.x, b.x), y: sat_add_i64(a.y, b.y), z: sat_add_i64(a.z, b.z) }
+}
+pub fn Vec3.scale(a: Vec3, n: i64) -> Vec3 {
+    Vec3 { x: sat_mul_i64(a.x, n), y: sat_mul_i64(a.y, n), z: sat_mul_i64(a.z, n) }
+}
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> i64 {
+    let xy = sat_add_i64(sat_mul_i64(a.x, b.x), sat_mul_i64(a.y, b.y))
+    sat_add_i64(xy, sat_mul_i64(a.z, b.z))
+}
 
 @derive(Copy, Eq, Show)
 pub struct Rgba { r: u64, g: u64, b: u64, a: u64 }
@@ -36,7 +60,19 @@ pub fn composite(layers: Vec<PaintLayer>) -> Option<Rgba> {
 
 pub struct Mesh { name: str, vertices: Vec<Vec3>, faces: Vec<u64> }
 
+priv fn obj_name_ok(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
 pub fn cube(name: str, size: i64) -> Mesh {
+    if size <= 0 {
+        return Mesh { name: name.clone(), vertices: [], faces: [] }
+    }
     let s = size
     let vertices: Vec<Vec3> = [Vec3 { x: -s, y: -s, z: -s }, Vec3 { x: s, y: -s, z: -s }, Vec3 { x: s, y: s, z: -s }, Vec3 { x: -s, y: s, z: -s }, Vec3 { x: -s, y: -s, z: s }, Vec3 { x: s, y: -s, z: s }, Vec3 { x: s, y: s, z: s }, Vec3 { x: -s, y: s, z: s }]
     let faces: Vec<u64> = [0u64, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3, 3, 7, 4, 3, 4, 0]
@@ -52,6 +88,11 @@ pub fn Mesh.translated(mesh: Mesh, offset: Vec3) -> Mesh {
 }
 
 pub fn Mesh.to_obj(mesh: Mesh) -> str {
+    if !obj_name_ok(mesh.name) || mesh.faces.len() % 3 != 0 { return "" }
+    let vlen = mesh.vertices.len()
+    for idx in mesh.faces {
+        if idx >= vlen { return "" }
+    }
     let out = "o ${mesh.name}\n"
     for vertex in mesh.vertices { out.push("v ${vertex.x} ${vertex.y} ${vertex.z}\n") }
     let i: u64 = 0
@@ -77,8 +118,13 @@ pub fn Scene.visible_count(scene: Scene) -> u64 {
 }
 
 pub fn Scene.triangle_count(scene: Scene) -> u64 {
-    let count = 0
-    for object in scene.objects { if object.visible { count += object.mesh.triangle_count() } }
+    let count: u64 = 0
+    for object in scene.objects {
+        if object.visible {
+            let tri = object.mesh.triangle_count()
+            if count > std.u64.MAX - tri { count = std.u64.MAX } else { count += tri }
+        }
+    }
     count
 }
 
@@ -106,13 +152,29 @@ pub fn approved_steps(steps: Vec<AgentStep>) -> u64 {
 pub enum ProviderKind { Hosted, BringYourOwnKey, Local }
 
 pub struct GenerationRequest { prompt: str, provider: ProviderKind, image_count: u64, retopologize: bool, unwrap_uv: bool }
-pub fn GenerationRequest.valid(request: GenerationRequest) -> bool { request.prompt.len() > 0 && request.image_count <= 16 }
+pub fn GenerationRequest.valid(request: GenerationRequest) -> bool {
+    if request.prompt.is_empty() || request.prompt.len() > 8192 || request.image_count > 16 { return false }
+    let saw_visible = false
+    for i in 0..request.prompt.len() {
+        let b = request.prompt.byte(i)
+        if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { return false }
+        if b > 32 { saw_visible = true }
+    }
+    saw_visible
+}
 
 pub struct MoodboardItem { title: str, tags: Vec<str>, weight: u64 }
 
 pub fn moodboard_score(items: Vec<MoodboardItem>, wanted: str) -> u64 {
-    let score = 0
-    for item in items { for tag in item.tags { if tag == wanted { score += item.weight } } }
+    if wanted.is_empty() { return 0 }
+    let score: u64 = 0
+    for item in items {
+        let matched = false
+        for tag in item.tags { if tag == wanted { matched = true } }
+        if matched {
+            if score > std.u64.MAX - item.weight { score = std.u64.MAX } else { score += item.weight }
+        }
+    }
     score
 }
 
@@ -120,7 +182,12 @@ pub struct Asset { name: str, tags: Vec<str> }
 
 pub fn search_assets(assets: Vec<Asset>, wanted: str) -> Vec<str> {
     let hits = Vec.new<str>()
-    for asset in assets { for tag in asset.tags { if tag == wanted { hits.push(asset.name.clone()) } } }
+    if wanted.is_empty() { return hits }
+    for asset in assets {
+        let matched = false
+        for tag in asset.tags { if tag == wanted { matched = true } }
+        if matched { hits.push(asset.name.clone()) }
+    }
     hits
 }
 
@@ -148,7 +215,19 @@ pub fn banner() -> str {
     "sanguine-3d scene=${scene.name} objects=${scene.visible_count()} triangles=${scene.triangle_count()} dot=${dot} obj_bytes=${obj_bytes} paint_a=${color.a} paint_source_over=${overlay_ok} agent_steps=${steps.len()} approved=${approved_steps(steps)} generation_valid=${request.valid()} mood=${moodboard_score(board, "green")} assets=${search_assets(assets, "green").len()} ai_tools=${ai_tool_count()} approval_tools=${ai_tools_requiring_approval()} mesh_tools=${ai_tools_in(.Mesh).len()} search_hits=${ai_tool_search("mesh").len()} rollback_tools=${ai_tools_with_rollback()}\n"
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(banner())?; std.sys.Stdio.write_out(lane_demo_banner())? }
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let args=std.os.args()
+        if args.len()==1 && args[0]=="--studio-lathe-obj" {
+            let raw=std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
+            let req=std.json.decode<StudioLatheRequest>(raw)?
+            match studio_lathe_request(req) { .Some(obj)=>{std.sys.Stdio.write_out(obj)?},.None=>{std.sys.Stdio.write_err_bytes("Invalid bounded studio profile or OBJ name\n")?; return 2u8} }
+            return 0u8
+        }
+        if args.len()!=0 { std.sys.Stdio.write_err_bytes("Usage: sanguine3d [--studio-lathe-obj < request.json]\n")?; return 2u8 }
+        std.sys.Stdio.write_out(banner())?; std.sys.Stdio.write_out(lane_demo_banner())?; std.sys.Stdio.write_out(studio_demo_banner())?; std.sys.Stdio.write_out(studio_geometry_banner())?; std.sys.Stdio.write_out(studio_qa_banner())?; return 0u8
+    }
+}
 
 test "vec3 math" {
     let a = Vec3 { x: 1, y: 2, z: 3 }

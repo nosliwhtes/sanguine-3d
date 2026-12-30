@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+priv fn geo_profile() -> Vec<StudioProfile> { [StudioProfile{radius:0.0,height:0.0},StudioProfile{radius:1.0,height:0.0},StudioProfile{radius:1.0,height:2.0},StudioProfile{radius:0.0,height:2.0}] }
+test "studio lathe creates valid cap topology and UV seam" {
+    match studio_lathe(geo_profile(),32) {
+        .Some(m)=>{
+            assert m.valid() && m.verts.len()==132 && m.indices.len()==384
+            assert m.verts[33].pos.distance(m.verts[65].pos)<0.000001
+            assert m.verts[33].u==0.0 && m.verts[65].u==1.0
+            assert m.verts[0].normal.y== -1.0 && m.verts[99].normal.y==1.0
+            match m.obj("capped") { .Some(t)=>{assert t.contains("o capped\n")&&t.contains("vt ")&&t.contains("vn ")&&t.contains("f ")},.None=>{assert false} }
+            assert m.obj("injected\nusemtl bad") is .None
+        },.None=>{assert false}
+    }
+}
+test "studio lathe rejects malformed, degenerate and excessive input" {
+    assert studio_lathe(geo_profile(),2) is .None
+    assert studio_lathe(geo_profile(),257) is .None
+    assert studio_lathe([StudioProfile{radius: -1.0,height:0.0},StudioProfile{radius:1.0,height:1.0}],16) is .None
+    assert studio_lathe([StudioProfile{radius:1.0,height:0.0},StudioProfile{radius:1.0,height:0.0}],16) is .None
+    assert studio_lathe([StudioProfile{radius:std.f32.NAN,height:0.0},StudioProfile{radius:1.0,height:1.0}],16) is .None
+    assert studio_lathe([StudioProfile{radius:0.0,height:0.0},StudioProfile{radius:0.0,height:1.0}],16) is .None
+}
+test "studio lathe native topology scales exactly" {
+    for n in [3u64,8,16,64,128,256] {
+        match studio_lathe(geo_profile(),n) { .Some(m)=>{assert m.valid() && m.verts.len()==4*(n+1)&&m.indices.len()==12*n},.None=>{assert false} }
+    }
+}

@@ -33,3 +33,7 @@ sanguine-3d scene=Sanguine 3D Demo objects=1 triangles=12
 ## License and trademarks
 
 This rewrite uses GPL-3.0-or-later. Upstream Mixar source uses GPL-3.0-or-later for Mixar-original code and GPL-2.0-or-later for Blender-derived files, with per-file SPDX records. Mixar brand assets and trademarks stay with their owners. This repository carries no Mixar logos, icons, or wordmarks.
+
+## Bloodshot studio candidate
+
+See [BLOODSHOT_INTEGRATION.md](BLOODSHOT_INTEGRATION.md) for native color management, deterministic timeline/tree sampling, camera transforms, bounded procedural lathe/OBJ export and CPU scene preflight. The candidate includes selected MIT-licensed Bloodshot source with the pinned provenance and notice in `third_party/`. GUI, GPU renderer, glTF/GLB and full feature parity remain future integration gates.

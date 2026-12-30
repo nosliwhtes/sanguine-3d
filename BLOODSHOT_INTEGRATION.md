@@ -1,0 +1,32 @@
+# Sanguine studio integration candidate
+
+Baseline `83ed07df391e352e8cab8340be5ccacea1c74bac`. This isolated candidate carries the independently recovered Antigravity narrow-repair proof (48/48 tests), then links selected MIT Bloodshot source modules from `2cd52fb5b5124938091321311be55fdecbc7b859` into the application. No main-branch promotion or Tahu changes. `third_party/BLOODSHOT-PROVENANCE.md` documents each upstream file and adaptation.
+
+## Executable additions
+
+- Rational frame clock (integer nanoseconds, 1–240 fps, including fractional 30000/1001; endpoint and overflow bounds), typed clip speed/offset/reverse/loop/clamp and unwrapped shutter sampling. Pure scene evaluation from frame index, no running simulation, external I/O or mutable clock.
+- Stable-ID topologically ordered object hierarchy, validated keyframes, affine parent transforms, inherited visibility, scene geometry/index gate and checked camera basis. Any frame may be queried independently. The legacy scene representation remains intact.
+- Explicit linear-light sRGB paint, unassociated RGBA 8-bit IO with f64 premultiplied accumulation. The previous byte-space alpha contract remains compatible; new color-managed path is explicit. Tests check white/black 188, inverted 187, red/blue 188/187, straight red over clear and faint multilayer coverage. No GPU texture or ICC/OCIO display pipeline yet.
+- Profile lathe, capped axis handling, analytic normals, UV seam, bounded indices, finite unit normals, rejecting degenerate mesh and injected OBJ names. Native command accepts typed JSON and returns actual OBJ position/texture/normal/triangle records; rejected input emits no OBJ. No hidden filesystem write.
+- CPU frame-sequence preflight with bounded aggregate work, first rejected frame and peak visible triangle count. This is scene/time/geometry QA, not image-quality measurement or a render.
+
+## Native use
+
+```sh
+blood check .
+blood lint .
+blood test . --engine native --release
+blood build . --release -o sanguine3d
+./sanguine3d
+printf '%s\n' '{"name":"Sanguine_Lathe","segments":32,"profile":[{"radius":0.0,"height":0.0},{"radius":1.0,"height":0.0},{"radius":1.0,"height":2.0},{"radius":0.0,"height":2.0}]}' | ./sanguine3d --studio-lathe-obj > lathe.obj
+```
+
+The native demo runs Sanguine's original agent lane, color-managed paint, sampled scene, camera, lathe and CPU frame preflight. Agent-facing CLI geometry is deliberately narrow; no provider dispatch, arbitrary file paths or shell execution. `--studio-lathe-obj` is an offline pure computation, not a scene mutation. The 45-item AI tool catalog remains a specification, not 45 fully integrated actions.
+
+## Next integration gates
+
+1. Reconcile recovered repair proof against independent adverse cases; verify no regressions or speculative paid-dispatch claims. Preserve license and provenance.
+2. Adopt upstream Bloodshot `Mesh3D` topology/UV/normal representation and GLB/GLTF codecs through a bounded local scene adapter with exact import/export parity; current isolated lathe/OBJ only.
+3. Evaluate pinned `src/scene`, material, PBR and renderer host packages on the current Blood toolchain. Use existing GPU/FFI dependencies only after verified compatibility; no installation or downloading media in this candidate.
+4. Design a native viewport and editor as the Sanguine human/agent front end, with typed scene diff preview, revision, principal, bounded exact commit and rollback across geometry and paint. Use one authoritative scene graph instead of competing mutable render and editor states.
+5. After real scene render integration, add independent pixel/temporal/geometry checks, actual material/camera/shading, frame hash/random-order parity, deterministic motion blur, glTF/GLB roundtrip and UI/agent parity. Simulation, sculpt/rigging, PBR/texture/bake and compositor are still pending. No audio or movie work. Do not claim Blender or Bloodshot parity from this scoped native slice.

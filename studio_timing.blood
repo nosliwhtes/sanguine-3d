@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+@derive(Copy)
+pub struct StudioTiming { pub speed:f64, pub offset_ns:i64, pub duration_ns:u64, pub reverse:bool, pub looped:bool, pub shutter_ns:u64 }
+pub fn StudioTiming.identity() -> StudioTiming { StudioTiming{speed:1.0,offset_ns:0,duration_ns:0,reverse:false,looped:false,shutter_ns:0} }
+pub fn StudioTiming.map(t:StudioTiming) -> Option<bloodshot.TimeMap> {
+    if !std.f64.is_finite(t.speed)||t.speed<0.0||t.speed>16.0||t.offset_ns < -1000000000000000000||t.offset_ns>1000000000000000000||t.duration_ns>1000000000000000000||t.shutter_ns>1000000000||((t.reverse||t.looped)&&t.duration_ns==0) { return .None }
+    let m=bloodshot.TimeMap.scaled(t.speed)
+    if t.reverse { m=bloodshot.TimeMap.compose(m,bloodshot.TimeMap.reversed(std.time.Duration{ns:t.duration_ns.to_i64()})) }
+    m=bloodshot.TimeMap.compose(m,bloodshot.TimeMap.shifted(std.time.Duration{ns:t.offset_ns}))
+    if t.looped { m=bloodshot.TimeMap.compose(m,bloodshot.TimeMap.looped(std.time.Duration{ns:t.duration_ns.to_i64()})) }
+    else if t.duration_ns>0 { m=bloodshot.TimeMap.compose(m,bloodshot.TimeMap.clamped(std.time.Duration{ns:0},std.time.Duration{ns:t.duration_ns.to_i64()})) }
+    .Some(move m)
+}

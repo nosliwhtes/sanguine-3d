@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace sanguine3d
+
+test "qa_13_provider_ledger_enforces_paid_dispatch_idempotence" {
+    let p = ProviderSpec {
+        request_id: "paid-req-1",
+        mode: .TextToMesh,
+        provider: .Byok,
+        adapter_id: "meshy-v4",
+        prompt: "sculpted stone gargoyle",
+        image_ids: [],
+        credential_alias: "vault-meshy-1",
+        max_cost_cents: 250,
+        retopology: true,
+        unwrap_uv: true,
+    }
+    let g = ProviderGrant {
+        exact_request: p.clone(),
+        allow_network: true,
+        approved_cost_cents: 250,
+    }
+    let ledger = ProviderLedger { entries: [], spent_cents: 0 }
+    let first = lane_provider_dispatch(move ledger, p, g)
+    assert first.accepted && !first.replayed && first.network_needed && first.ledger.spent_cents == 250
+
+    let second = lane_provider_dispatch(move first.ledger, p, g)
+    assert second.accepted && second.replayed && !second.network_needed && second.ledger.spent_cents == 250
+
+    let mutated = p.clone()
+    mutated.prompt = "different gargoyle"
+    let g_mut = ProviderGrant {
+        exact_request: mutated.clone(),
+        allow_network: true,
+        approved_cost_cents: 250,
+    }
+    let third = lane_provider_dispatch(move second.ledger, mutated, g_mut)
+    assert !third.accepted && third.ledger.spent_cents == 250
+}

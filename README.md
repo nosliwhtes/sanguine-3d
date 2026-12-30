@@ -37,3 +37,22 @@ This rewrite uses GPL-3.0-or-later. Upstream Mixar source uses GPL-3.0-or-later 
 ## Bloodshot studio candidate
 
 See [BLOODSHOT_INTEGRATION.md](BLOODSHOT_INTEGRATION.md) for native color management, deterministic timeline/tree sampling, camera transforms, bounded procedural lathe/OBJ export and CPU scene preflight. The candidate includes selected MIT-licensed Bloodshot source with the pinned provenance and notice in `third_party/`. The native static GLB exporter now emits validated geometry and a simple PBR material. GUI, GPU renderer, general glTF/GLB import and full feature parity remain future integration gates.
+
+## Canonical scene document envelope
+
+Blood 0.0.28 now pins the native package. The version-1 scene document
+codec saves ordered node IDs, source references, parents, visibility,
+keyframes and the rational animation clock. It accepts its own canonical
+JSON bytes only, checks ordering and bounded values, and preserves the
+clock through import and export.
+
+- `--studio-doc-envelope-roundtrip` reads canonical JSON from stdin and
+  returns the exact canonical bytes, or refuses the input.
+- `--studio-doc-roundtrip` previews a sampled frame with the embedded
+  demonstration scene and imported clock. It does not import mesh
+  geometry and does not replace a live project.
+
+See [combined qualification](SANGUINE_COMBINED_QUALIFICATION.md) for the
+actual native tests and earlier-toolchain comparison. GUI, GPU rendering,
+arbitrary glTF import, full project persistence and Blender parity remain
+separate work.
